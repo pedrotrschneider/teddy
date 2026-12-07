@@ -40,6 +40,9 @@ class MainFlutterWindow: NSWindow {
     AppLookupPlugin.register(
       with: flutterViewController.registrar(forPlugin: "AppLookupPlugin"))
 
+    TeddySystemActivity.register(
+      with: flutterViewController.registrar(forPlugin: "TeddySystemActivity"))
+
     RegisterGeneratedPlugins(registry: flutterViewController)
 
     self.setFrameAutosaveName("com.entertainmentdistrict.teddy.MainWindow")

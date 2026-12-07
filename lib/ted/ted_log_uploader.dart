@@ -13,6 +13,7 @@ import 'ted_local_store.dart';
 import 'ted_models.dart';
 import 'ted_version.dart';
 import 'teddy_logs.dart';
+import 'ted_system_activity.dart';
 
 /// Best-effort, profile-scoped diagnostics. Never owns or rotates credentials;
 /// all requests use the same TedAuth owner as playback and viewing reports.
@@ -20,6 +21,7 @@ class TedLogUploader {
   final TedLocalStore store;
   final TedAuth Function() auth;
   final bool Function() active;
+  final bool Function() networkAllowed;
   final SettingsService settings;
   final DateTime Function() now;
   final Duration interval;
@@ -56,7 +58,9 @@ class TedLogUploader {
     String? platform,
     String? version,
     this.send,
+    bool Function()? networkAllowed,
   }) : now = now ?? DateTime.now,
+       networkAllowed = networkAllowed ?? (() => TedSystemActivity.instance.networkAllowed),
        platform = platform ?? Platform.operatingSystem,
        version = version ?? teddyReleaseVersion {
     _enabled.addListener(_settingChanged);
@@ -244,13 +248,15 @@ class TedLogUploader {
 
   Future<void> _flush() async {
     await _persistPending();
-    if (!_captureAllowed || !auth().signedIn || _retryAt != null && now().isBefore(_retryAt!)) return;
+    if (!_captureAllowed || !networkAllowed() || !auth().signedIn || _retryAt != null && now().isBefore(_retryAt!)) {
+      return;
+    }
     final owner = auth(), scope = _scope!, generation = _generation;
     await store.db.customStatement('DELETE FROM ted_log_batches WHERE created_ms<?', [
       now().subtract(const Duration(days: 7)).millisecondsSinceEpoch,
     ]);
     for (var n = 0; n < 4; n++) {
-      if (!_captureAllowed || generation != _generation) return;
+      if (!_captureAllowed || !networkAllowed() || generation != _generation) return;
       final row = await store.db
           .customSelect(
             'SELECT id,payload FROM ted_log_batches WHERE scope=? ORDER BY created_ms,rowid LIMIT 1',
@@ -258,7 +264,7 @@ class TedLogUploader {
           )
           .getSingleOrNull();
       if (row == null) return;
-      if (!_captureAllowed || generation != _generation || !identical(owner, auth())) return;
+      if (!_captureAllowed || !networkAllowed() || generation != _generation || !identical(owner, auth())) return;
       final id = row.read<String>('id');
       late Map<String, dynamic> payload;
       try {

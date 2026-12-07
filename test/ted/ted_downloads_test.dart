@@ -12,6 +12,7 @@ import 'package:plezy/ted/ted_client.dart';
 import 'package:plezy/ted/ted_downloads.dart';
 import 'package:plezy/ted/ted_local_store.dart';
 import 'package:plezy/ted/ted_models.dart';
+import 'package:plezy/utils/app_logger.dart';
 import 'ted_auth_test.dart' show MemoryStore, pair, response;
 
 const id = '44444444-4444-4444-8444-444444444444';
@@ -24,6 +25,68 @@ void main() {
     resetSharedPreferencesForTest();
     await SettingsService.getInstance();
   });
+
+  for (final nativeFailure in [true, false]) {
+    test(
+      'download failure retains its checkpoint and safe ${nativeFailure ? 'native HTTP' : 'filesystem'} details',
+      () async {
+        final root = await Directory.systemTemp.createTemp('teddy-download-error-');
+        addTearDown(() => root.delete(recursive: true));
+        final store = TedLocalStore(AppDatabase.forTesting(NativeDatabase.memory()));
+        addTearDown(store.close);
+        final auth = TedAuth(store: MemoryStore(), client: MockClient((_) async => response(pair(DateTime.now()))));
+        addTearDown(auth.close);
+        await auth.login('https://ted.example', 'fixture', '', 'failure test');
+        final value = <String, dynamic>{
+          'id': id,
+          'scope': tedOfflineScope(auth)!,
+          'media': const TedMediaIdentity('movie', 'tt1234567').toJson(),
+          'session': session,
+          'url': '/api/client/v1/downloads/$session/media',
+          'etag': etag,
+          'bytes': 10,
+          'received': 4,
+          'status': 'paused',
+          'images': <String, dynamic>{},
+          'subtitles': <dynamic>[],
+        };
+        await Directory('${root.path}/$id').create();
+        await File('${root.path}/$id/media.partial').writeAsBytes([1, 2, 3, 4]);
+        final manager = TedDownloads(
+          TedClient(auth),
+          store,
+          root,
+          cancelTask: (_) async => true,
+          transferTask: (task) async {
+            expect(task.headers['X-TED-Client-Request-ID'], matches(RegExp(r'^[a-f0-9-]{36}$')));
+            if (!nativeFailure) {
+              throw const FileSystemException('PRIVATE url token', '/PRIVATE', OSError('PRIVATE', 28));
+            }
+            return TaskStatusUpdate(task, TaskStatus.failed, TaskHttpException('PRIVATE token', 503), 'PRIVATE', {
+              'x-ted-request-id': session,
+              'private': 'PRIVATE',
+            }, 503);
+          },
+        );
+        addTearDown(manager.dispose);
+        await store.saveDownload(tedOfflineScope(auth)!, value);
+        MemoryLogOutput.clearLogs();
+        await manager.resume(value);
+        final saved = (await manager.list()).single;
+        expect(saved['received'], 4);
+        expect(saved['status'], 'failed');
+        expect(await File('${root.path}/$id/media.partial').readAsBytes(), [1, 2, 3, 4]);
+        final diagnostic = MemoryLogOutput.getLogs()
+            .map((e) => e.message)
+            .singleWhere((m) => m.contains('TED download: phase=failed'));
+        expect(diagnostic, contains('session=$session'));
+        expect(diagnostic, contains('stage=native_transfer'));
+        expect(diagnostic, contains(nativeFailure ? 'cause=http' : 'cause=filesystem'));
+        expect(diagnostic, contains(nativeFailure ? 'http_status=503' : 'os_code=28'));
+        expect(diagnostic, isNot(contains('PRIVATE')));
+      },
+    );
+  }
 
   test('chunk setting is reread between validated ranges without changing release or checkpoint', () async {
     final root = await Directory.systemTemp.createTemp('teddy-chunk-setting-');

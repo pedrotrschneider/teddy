@@ -30,6 +30,7 @@ import 'utils/platform_detector.dart';
 import 'utils/app_logger.dart';
 import 'widgets/settings_builder.dart';
 import 'ted/ted_auth.dart';
+import 'ted/ted_system_activity.dart';
 import 'ted/ted_compatibility_prompt.dart';
 import 'ted/ted_back_scope.dart';
 import 'focus/focusable_text_field.dart';
@@ -121,6 +122,7 @@ class _TeddyStartupState extends State<_TeddyStartup> {
       final settings = await prefs.SettingsService.getInstance();
       final support = await getApplicationSupportDirectory();
       await TeddyLogs.initialize(support);
+      await TedSystemActivity.instance.start();
       appLogger.i('Teddy app: phase=startup');
       await initializeTeddyPlatform(settings).timeout(const Duration(seconds: 20));
       if (mounted && !_exiting) _updateCleanup.start();
@@ -328,6 +330,7 @@ class _TeddyHomeState extends State<TeddyHome> {
   void initState() {
     super.initState();
     _profiles.addListener(_storageChanged);
+    TedSystemActivity.instance.addListener(_systemActivityChanged);
     unawaited(_logSetup = _startLogUploader());
     _pictures.addListener(_storageChanged);
     unawaited(_restoration = _restore());
@@ -342,7 +345,7 @@ class _TeddyHomeState extends State<TeddyHome> {
   }
 
   void _syncHistory() {
-    if (_profiles.accessUnavailable || _showProfiles) return;
+    if (!TedSystemActivity.instance.networkAllowed || _profiles.accessUnavailable || _showProfiles) return;
     _logUploader?.resume();
     _downloads.pumpQueue();
     unawaited(_downloads.applyPolicies().catchError((Object _) {}));
@@ -350,6 +353,12 @@ class _TeddyHomeState extends State<TeddyHome> {
     _refreshPicture();
     final scope = tedOfflineScope(_auth);
     if (scope != null && _auth.signedIn) unawaited(widget.store.flush(_client, scope).catchError((Object _) {}));
+  }
+
+  void _systemActivityChanged() {
+    if (!mounted || !TedSystemActivity.instance.networkAllowed || (_shutdown?.closing ?? false)) return;
+    _syncHistory();
+    unawaited(_logUploader?.flush());
   }
 
   void _storageChanged() {
@@ -362,6 +371,7 @@ class _TeddyHomeState extends State<TeddyHome> {
   }
 
   void _refreshPicture({bool force = false}) {
+    if (!TedSystemActivity.instance.networkAllowed) return;
     final auth = _auth;
     unawaited(
       _pictures.refresh(
@@ -909,6 +919,7 @@ class _TeddyHomeState extends State<TeddyHome> {
     unawaited(_engines.close());
     _auth.close();
     _profiles.removeListener(_storageChanged);
+    TedSystemActivity.instance.removeListener(_systemActivityChanged);
     _pictures.removeListener(_storageChanged);
     _pictures.dispose();
     _server.dispose();

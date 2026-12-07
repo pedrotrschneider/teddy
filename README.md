@@ -38,6 +38,8 @@ Switching pauses/fences downloads and retains copies/reports/caches. Explicit Si
 
 Credentials live in one verified OS-backed bundle using flutter_secure_storage10.3.4. Refresh is serialized, single-use and family-preserving. Uncertain rotation/persistence requires fresh login. Request keychain access retries denied OS access; permission success must not hide a different write/verification error. Do not reset secure storage as a generic fix.
 
+On Mac, new authenticated requests and background upload/sync admissions wait through system sleep and maintenance wakes, resuming after normal wake. An inactive window or display sleep alone does not suspend an awake Mac's transfers. Work already in flight can still be interrupted by sleep; an uncertain refresh continues to require sign-in, preserving downloaded content and pending reports.
+
 ## Browsing and navigation
 
 Navigation runs Search, Home, Discover, Ratings and Downloads, then the profile. Open the profile menu for Reload or Settings. The popup opens above the profile at the current UI scale. Android browsing respects the screen cutout and system bars, and compact screens use a single bottom row with an icon-only profile. Enter or click activates a destination. Keyboard focus and current-page selection are independent. The sidebar collapses to equal-width desktop and TV icons unless hovered, focused or configured always-open.
@@ -142,6 +144,10 @@ The current automated suites cover these boundaries; this checklist is for owner
 [UPSTREAM_README.md](UPSTREAM_README.md) records Plezy revision/license. Retain LICENSE, UPSTREAM.json, third_party notices and native dependency notices. Unused app integrations being removed does not authorize dropping shared player/widget copyrights. Contribution guidance is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Diagnostic logs
+
+Playback recovery allows a slow open/seek to keep its progress instead of reopening solely because 15 seconds elapsed. It recovers after 15 seconds without observed progress (checked every five seconds), or after 60 seconds per attempt. The existing three automatic retries and confirmed-frame/completion safeguards remain.
+
+Ordinary diagnostics now include session-linked decoder/container/audio failure categories, a bounded codec/hardware-decoder snapshot, native EOF versus confirmed position/duration, watchdog progress/deadlines, transport completion/blocked-side byte counters, and download failure stages/HTTP status/OS codes. Raw native error text, file paths, response bodies, provider URLs and credentials are excluded from these added records. Repeated decoder warnings use logarithmic summaries; a blocked transport reports at most once per 30 seconds. Detailed mode retains the finer packet/phase tracing described below.
 
 **Settings → Advanced → Send diagnostic logs** is on by default and uploads redacted logs to the active TED server. Turn it off to cancel uploads and remove queued diagnostic batches; local files remain available through Reveal logs. Only TED administrators can read uploaded logs. **Detailed diagnostic logging** is off by default and enables bounded startup samples plus whole-session transport measurements for newly opened playback. Upgrade TED too for matching server measurements. TED's Logs page controls retention, default 90 days. Uploads use a bounded persistent profile queue, retry in the background and share the ordinary authentication owner. Startup events before a profile is active remain local. See [the diagnostic API, transfer interpretation, recovery and logging audit](../ted/docs/client-diagnostics.md).
 

@@ -39,6 +39,53 @@ void main() {
   tearDown(() async {
     await store.close();
   });
+  test('sleep retains captured batches and defers authentication until normal wake', () async {
+    final credentials = MemoryStore();
+    var awake = true, rotations = 0;
+    final auth = TedAuth(
+      store: credentials,
+      now: () => now,
+      networkAllowed: () => awake,
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/refresh')) rotations++;
+        return response(
+          pair(now, suffix: rotations == 0 ? 'a' : 'b', familyExpiresAt: credentials.saved?.tokens.familyExpiresAt),
+        );
+      }),
+    );
+    addTearDown(auth.close);
+    await auth.login('https://ted.example', 'fixture', '', 'sleep test');
+    var sends = 0;
+    final uploader = TedLogUploader(
+      store: store,
+      auth: () => auth,
+      active: () => true,
+      settings: settings,
+      now: () => now,
+      interval: const Duration(days: 1),
+      networkAllowed: () => awake,
+      send: (owner, payload, abort) async {
+        await owner.headers();
+        sends++;
+        return {'accepted': true, 'batch_id': payload['batch_id']};
+      },
+    );
+    addTearDown(uploader.close);
+    uploader.resume();
+    awake = false;
+    now = now.add(const Duration(minutes: 11));
+    uploader.capture(entry('TED playback: phase=interrupted'));
+    await uploader.flush();
+    expect(sends, 0);
+    expect(rotations, 0);
+    expect(credentials.saved!.refreshPending, false);
+    expect((await db.customSelect('SELECT count(*) n FROM ted_log_batches').getSingle()).read<int>('n'), 1);
+    awake = true;
+    await uploader.flush();
+    expect(sends, 1);
+    expect(rotations, 1);
+    expect((await db.customSelect('SELECT count(*) n FROM ted_log_batches').getSingle()).read<int>('n'), 0);
+  });
   test('lost acknowledgments keep exact redacted batches across restart', () async {
     final auth = await login();
     final sent = <Map<String, dynamic>>[];

@@ -215,6 +215,11 @@ void main() {
     expect(bytes, f.payload);
     expect(f.calls, hasLength(2));
     expect(f.rotations, 0);
+    expect(
+      f.relay.deliveredBytes,
+      f.payload.length,
+      reason: 'functional progress must work with verbose diagnostics off',
+    );
   });
 
   test('an idle read reconnects in the producer without requiring native EOF or Play', () async {

@@ -16,12 +16,17 @@ abstract interface class TedMediaTransport {
   Future<void> close();
 }
 
+/// Monotonic bytes flushed to the native reader, independent of verbose logs.
+abstract interface class TedMediaProgress {
+  int get deliveredBytes;
+}
+
 /// A single-session loopback stream, with an optional bounded encoded-byte
 /// cache adopted from next-episode preparation. It never writes a disk cache.
 /// MPV's demuxer reads it independently of the paused video decoder.
 /// Interrupted TED reads resume at the next byte, leaving decoded/cached packets
 /// and the native HTTP response intact. Every upstream request uses TedAuth.
-class TedPlaybackRelay implements TedMediaTransport {
+class TedPlaybackRelay implements TedMediaTransport, TedMediaProgress {
   final TedAuth _auth;
   final TedPlaybackSession _session;
   final Uri _server;
@@ -42,6 +47,9 @@ class TedPlaybackRelay implements TedMediaTransport {
   String? _etag;
   late final TedStartupTrace _trace;
   int _requestSequence = 0;
+  int _deliveredBytes = 0;
+  @override
+  int get deliveredBytes => _deliveredBytes;
   Timer? _diagnostics;
 
   TedPlaybackRelay(
@@ -125,7 +133,12 @@ class TedPlaybackRelay implements TedMediaTransport {
 
   void _log(String phase, int offset, int attempt, String code, {_RelayRead? read}) => appLogger.i(
     'TED media transport: phase=$phase session=${_session.id} offset_bytes=$offset attempt=$attempt code=$code'
-    '${read == null ? "" : " request=${read.id} upstream=${read.upstream} client_request_id=${read.clientRequestId ?? 'none'} server_request_id=${read.serverRequestId ?? 'none'}"}',
+    '${read == null ? "" : " request=${read.id} upstream=${read.upstream} client_request_id=${read.clientRequestId ?? 'none'} server_request_id=${read.serverRequestId ?? 'none'} "
+              "received_bytes=${read.receivedBytes} flushed_bytes=${read.cachedBytes + read.networkBytes} "
+              "wait_stage=${read.waitStage} wait_us=${read.clock.elapsedMicroseconds - read.phaseUs} "
+              "max_body_wait_us=${read.maxBodyWaitUs} max_flush_us=${read.maxFlushUs} "
+              "generation=${read.generation} active_requests=${_active.length} cancel_reason=${read.cancelReason} "
+              "complete=${read.completed ? 1 : 0} response_closed=${read.responseClosed ? 1 : 0}"}',
   );
 
   Future<HttpClientResponse> _connect(_RelayRead read, String method, String range) async {
@@ -451,6 +464,17 @@ class TedPlaybackRelay implements TedMediaTransport {
         }
       }
     } finally {
+      _log(
+        'finished',
+        read.offset,
+        read.upstream,
+        read.completed
+            ? 'delivered'
+            : read.cancelled || _closed
+            ? 'cancelled'
+            : 'incomplete',
+        read: read,
+      );
       _io(read, 'request_finished', {
         'offset': read.offset,
         'cancelled': read.cancelled ? 1 : 0,
@@ -554,10 +578,16 @@ class TedPlaybackRelay implements TedMediaTransport {
 
   void _activate(_RelayRead read) {
     _active.add(read);
-    if (!_trace.enabled) return;
     _diagnostics ??= Timer.periodic(const Duration(seconds: 5), (_) {
       for (final read in _active) {
         final now = read.clock.elapsedMicroseconds;
+        if (read.waitStage != 0 &&
+            now - read.phaseUs >= 5000000 &&
+            (read.lastWaitLogUs < 0 || now - read.lastWaitLogUs >= 30000000)) {
+          read.lastWaitLogUs = now;
+          _log('waiting', read.offset, read.upstream, 'blocked', read: read);
+        }
+        if (!_trace.enabled) continue;
         final flushed = read.cachedBytes + read.networkBytes;
         _io(read, 'transport_progress', {
           'offset': read.offset,
@@ -634,7 +664,6 @@ class TedPlaybackRelay implements TedMediaTransport {
   }
 
   Future<bool> _readBody(_RelayRead read, StreamIterator<List<int>> body) async {
-    if (!_trace.enabled) return body.moveNext().timeout(readTimeout);
     final clock = Stopwatch()..start();
     read.phase(4);
     final sampled = read.packets < 8;
@@ -671,11 +700,6 @@ class TedPlaybackRelay implements TedMediaTransport {
   }
 
   Future<void> _write(_RelayRead read, HttpResponse response, List<int> bytes, {required bool cached}) async {
-    if (!_trace.enabled) {
-      response.add(bytes);
-      await response.flush();
-      return;
-    }
     final clock = Stopwatch()..start();
     read.phase(5);
     final sampled = read.writes++ < 8 || (cached ? read.cachedWrites == 0 : read.networkWrites == 0);
@@ -684,6 +708,7 @@ class TedPlaybackRelay implements TedMediaTransport {
     try {
       response.add(bytes);
       await response.flush();
+      _deliveredBytes += bytes.length;
       read.flushUs += clock.elapsedMicroseconds;
       if (cached) {
         read.cachedBytes += bytes.length;
@@ -714,6 +739,7 @@ class _RelayRead {
   int maxFlushUs = 0, maxBodyWaitUs = 0;
   int receivedBytes = 0, flushUs = 0, bodyWaitUs = 0;
   int waitStage = 0, phaseUs = 0, lastProgressUs = 0, lastReceived = 0, lastFlushed = 0;
+  int lastWaitLogUs = -1;
   int cancelReason = 0, interrupting = 0;
   bool completed = false;
   bool responseClosed = false;

@@ -10,6 +10,7 @@ import 'ted_credential_store.dart';
 import 'ted_compatibility.dart';
 import 'ted_models.dart';
 import 'ted_version.dart';
+import 'ted_system_activity.dart';
 
 Duration? tedRetryAfter(String? value) {
   if (value == null) return null;
@@ -32,6 +33,8 @@ class TedAuth {
   final Duration requestTimeout;
   final Duration playbackPreparationTimeout;
   final Duration sourceLookupTimeout;
+  final bool Function() networkAllowed;
+  final Future<bool> Function() beforeRefresh;
   TedCredentials? _credentials;
   Future<void> _tail = Future<void>.value();
   Future<void>? _refreshing;
@@ -52,8 +55,12 @@ class TedAuth {
     this.playbackPreparationTimeout = const Duration(seconds: 50),
     this.sourceLookupTimeout = const Duration(seconds: 30),
     String? deviceId,
+    bool Function()? networkAllowed,
+    Future<bool> Function()? beforeRefresh,
   }) : client = client ?? http.Client(),
        now = now ?? DateTime.now,
+       networkAllowed = networkAllowed ?? (() => TedSystemActivity.instance.networkAllowed),
+       beforeRefresh = beforeRefresh ?? (() => TedSystemActivity.instance.beforeRefresh()),
        // A named private initializing formal would hide the bootstrap argument.
        // ignore: prefer_initializing_formals
        _deviceId = deviceId;
@@ -126,13 +133,18 @@ class TedAuth {
   });
 
   Future<void> _rotate() => _exclusive(() async {
+    // Before the pending marker: a deferred rotation has no uncertain effects.
+    if (!networkAllowed() || !await beforeRefresh() || !networkAllowed()) throw const TedFailure('unavailable');
     final old = _credentials;
     if (old == null || !now().isBefore(old.tokens.refreshExpiresAt) || !now().isBefore(old.tokens.familyExpiresAt)) {
       _credentials = null;
       throw const TedFailure('sign_in_required');
     }
+    final timing = Stopwatch()..start();
+    var stage = 'pending_save';
     try {
       await store.save(TedCredentials(old.server, old.deviceId, old.tokens, refreshPending: true));
+      stage = 'refresh_request';
       final response = await _send(
         old.server,
         'POST',
@@ -140,6 +152,7 @@ class TedAuth {
         body: {'refresh_token': old.tokens.refresh},
       );
       _requireSuccess(response, old.server);
+      stage = 'refresh_validate';
       final tokens = TedTokens.fromJson(_object(response));
       if (tokens.familyId != old.tokens.familyId ||
           tokens.userId != old.tokens.userId ||
@@ -148,12 +161,16 @@ class TedAuth {
         throw const TedFailure('invalid_response');
       }
       final replacement = TedCredentials(old.server, old.deviceId, tokens);
+      stage = 'replacement_save';
       await store.save(replacement);
       if (_closed) throw const TedFailure('sign_in_required');
       _credentials = replacement;
       appLogger.i('TED auth: phase=refresh_saved');
     } catch (_) {
-      appLogger.w('TED auth: phase=refresh_uncertain_sign_in_required');
+      appLogger.w(
+        'TED auth: phase=refresh_uncertain_sign_in_required stage=$stage '
+        'elapsed_ms=${timing.elapsedMilliseconds} network_allowed=${networkAllowed() ? 1 : 0}',
+      );
       // Never retry the old refresh token after uncertain commit/save. Pending
       // state is retained for crash recovery; a new login creates a new family.
       _credentials = null;
@@ -175,6 +192,7 @@ class TedAuth {
 
   Future<Map<String, String>> headers() async {
     if (_closed || _credentials == null) throw const TedFailure('sign_in_required');
+    if (!networkAllowed()) throw const TedFailure('unavailable');
     if (_refreshing != null) await _refreshing;
     final value = _credentials;
     if (value == null) throw const TedFailure('sign_in_required');
@@ -326,6 +344,7 @@ class TedAuth {
     if (_closed || !path.startsWith('/api/client/v1/') || path.contains('://') || path.contains('#')) {
       throw const TedFailure('invalid_response');
     }
+    if (path != '/api/client/v1/auth/refresh' && !networkAllowed()) throw const TedFailure('unavailable');
     final timing = Stopwatch()..start();
     final category = path.split('/').length > 4 ? path.split('/')[4].split('?').first : 'request';
     final abort = Completer<void>();

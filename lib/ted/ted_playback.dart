@@ -13,6 +13,7 @@ import 'ted_startup_trace.dart';
 import 'ted_local_store.dart';
 import 'ted_track_languages.dart';
 import 'ted_media_transport.dart';
+import 'ted_playback_diagnostics.dart';
 
 /// Coordinates native controls, durable live/offline viewing and bounded
 /// recovery of the same pinned playback session, without changing its source.
@@ -51,6 +52,8 @@ class TedPlayback extends ChangeNotifier {
   bool _closed = false;
   final Stopwatch _startup = Stopwatch();
   final Set<String> _startupPhases = {};
+  int _landingMilestones = 0;
+  final _nativeWarningCounts = <String, int>{};
   final Stopwatch _sinceAudioUnderrun = Stopwatch();
   final Stopwatch _bufferingWait = Stopwatch();
   bool? _lastBuffering;
@@ -241,6 +244,15 @@ class TedPlayback extends ChangeNotifier {
     _subscriptions.add(
       player.streams.log.listen((log) {
         if (_stopping || _closed || _awaitingReplacementStart) return;
+        final warning = tedNativeWarning(log.prefix, log.text);
+        if (warning != null) {
+          final count = (_nativeWarningCounts[warning] ?? 0) + 1;
+          _nativeWarningCounts[warning] = count;
+          // First occurrence and logarithmic summaries retain burst size and
+          // session identity without turning decoder failures into per-frame IO.
+          if (count & (count - 1) == 0) _diagnostic('native_warning', code: warning, values: {'count': count});
+          if (count == 1) unawaited(_nativeFailureSnapshot(warning));
+        }
         // Log only the recognized MPV event with playback context. Native
         // messages can contain private URLs or headers.
         if (log.level == PlayerLogLevel.warn &&
@@ -537,14 +549,55 @@ class TedPlayback extends ChangeNotifier {
     _landingWatchdog?.cancel();
     if (_seekTarget == null && _openingPosition == null) return;
     final generation = _playheadGeneration;
-    _landingWatchdog = Timer(const Duration(seconds: 15), () {
-      if (_closed || _stopping || generation != _playheadGeneration || _recovery != null) return;
+    var lastBytes = _deliveredBytes;
+    var lastMilestones = _landingMilestones;
+    var lastDecoded = player.decodedPosition;
+    var lastProgressTick = 0;
+    // Keep the existing 15-second idle budget. Useful byte/native progress can
+    // extend it, but a wrong landing or endlessly trickling source is bounded.
+    _landingWatchdog = Timer.periodic(const Duration(seconds: 5), (timer) {
+      if (_closed || _stopping || generation != _playheadGeneration || _recovery != null) {
+        timer.cancel();
+        return;
+      }
       if (_seekTarget != null || _openingPosition != null) {
-        _diagnostic('landing_timeout', targetMs: (_seekTarget ?? _openingPosition)?.inMilliseconds);
-        _recoverInterrupted();
+        final bytes = _deliveredBytes, milestones = _landingMilestones;
+        final decoded = player.decodedPosition;
+        final frameProgress =
+            _nativeMatches &&
+            !_nativeOpening &&
+            player.state.hasRenderedFrame &&
+            !player.state.completed &&
+            decoded != lastDecoded;
+        if (bytes > lastBytes || milestones != lastMilestones || frameProgress) lastProgressTick = timer.tick;
+        lastBytes = bytes;
+        lastMilestones = milestones;
+        lastDecoded = decoded;
+        final elapsedMs = timer.tick * 5000, idleMs = (timer.tick - lastProgressTick) * 5000;
+        final timedOut = idleMs >= 15000 || elapsedMs >= 60000;
+        _diagnostic(
+          timedOut ? 'landing_timeout' : 'landing_wait',
+          code: timedOut ? (elapsedMs >= 60000 ? 'landing_deadline' : 'landing_idle') : null,
+          targetMs: (_seekTarget ?? _openingPosition)?.inMilliseconds,
+          values: {
+            'elapsed_ms': elapsedMs,
+            'idle_ms': idleMs,
+            'delivered_bytes': bytes,
+            'native_milestones': milestones,
+          },
+        );
+        if (timedOut) {
+          timer.cancel();
+          _recoverInterrupted();
+        }
+      } else {
+        timer.cancel();
       }
     });
   }
+
+  int get _deliveredBytes =>
+      mediaTransport is TedMediaProgress ? (mediaTransport as TedMediaProgress).deliveredBytes : 0;
 
   bool _retryable(TedFailure failure) => const {
     'unavailable',
@@ -555,7 +608,14 @@ class TedPlayback extends ChangeNotifier {
     'playback_interrupted',
   }.contains(failure.code);
 
-  void _diagnostic(String phase, {String? code, int? httpStatus, int? targetMs, String? reason}) {
+  void _diagnostic(
+    String phase, {
+    String? code,
+    int? httpStatus,
+    int? targetMs,
+    String? reason,
+    Map<String, int> values = const {},
+  }) {
     final message =
         'TED playback: phase=$phase backend=${player.playerType} media=${session.media.kind}/${session.media.id} '
         'session=${session.id} position_ms=$positionMs attempt=$_automaticRestarts '
@@ -566,7 +626,8 @@ class TedPlayback extends ChangeNotifier {
         'playing=${player.state.playing ? 1 : 0} ready=${_ready ? 1 : 0} native_opening=${_nativeOpening ? 1 : 0} '
         'expected_source=${_expectedNativeSource ?? -1} observed_source=${_observedNativeSource ?? -1} generation=$_playheadGeneration'
         '${targetMs == null ? "" : " target_ms=$targetMs"}'
-        '${reason == null ? "" : " reason=$reason"}';
+        '${reason == null ? "" : " reason=$reason"}'
+        '${values.entries.map((e) => " ${e.key}=${e.value}").join()}';
     if (code == null) {
       appLogger.i(message);
     } else {
@@ -578,9 +639,63 @@ class TedPlayback extends ChangeNotifier {
   // frame. No native property queries or media/provider data in these logs.
   void _startupPhase(String phase, {int? source}) {
     if (!_startup.isRunning || _startupReported || _closed || _stopping || !_startupPhases.add(phase)) return;
+    if (phase == 'file_loaded' || phase == 'restart_received') _landingMilestones++;
     appLogger.i(
       'TED startup: phase=$phase session=${session.id} backend=${player.playerType} '
       'elapsed_ms=${_startup.elapsedMilliseconds}${source == null ? "" : " source=$source"}',
+    );
+  }
+
+  Future<void> _nativeFailureSnapshot(String code) async {
+    final generation = _playheadGeneration, source = _observedNativeSource;
+    final names = ['video-format', 'audio-codec-name', 'hwdec-current', 'audio-pts', 'demuxer-cache-duration'];
+    final values = await Future.wait(
+      names.map((name) async {
+        try {
+          return await player.getProperty(name).timeout(const Duration(seconds: 1));
+        } catch (_) {
+          return null;
+        }
+      }),
+    );
+    if (_closed || _stopping || generation != _playheadGeneration || source != _observedNativeSource) return;
+    String known(String? value, Set<String> choices) => choices.contains(value) ? value! : 'unknown';
+    final video = known(values[0], {'hevc', 'h264', 'av1', 'vp9', 'vp8', 'mpeg2video', 'mpeg4'});
+    final audio = known(values[1], {
+      'aac',
+      'ac3',
+      'eac3',
+      'dts',
+      'truehd',
+      'flac',
+      'opus',
+      'vorbis',
+      'mp3',
+      'pcm_s16le',
+    });
+    final hwdec = known(values[2], {
+      'no',
+      'videotoolbox',
+      'videotoolbox-copy',
+      'mediacodec',
+      'mediacodec-copy',
+      'd3d11va',
+      'd3d11va-copy',
+      'dxva2',
+      'vaapi',
+      'nvdec',
+      'vdpau',
+    });
+    int millis(String? value) {
+      final number = double.tryParse(value ?? '');
+      return number != null && number.isFinite && number >= 0 && number <= 604800 ? (number * 1000).round() : -1;
+    }
+
+    appLogger.w(
+      'TED playback: phase=native_warning_state session=${session.id} code=$code backend=${player.playerType} '
+      'generation=$generation source=${source ?? -1} position_ms=$positionMs '
+      'video_codec=$video audio_codec=$audio hwdec=$hwdec audio_pts_ms=${millis(values[3])} '
+      'cache_duration_ms=${millis(values[4])}',
     );
   }
 
@@ -640,6 +755,28 @@ class TedPlayback extends ChangeNotifier {
       if (_closed || _stopping || _recovery != null || _pendingSeekRequests > 0 || generation != _playheadGeneration) {
         return;
       }
+      int flag(String? value) => value == 'yes' || value == 'true'
+          ? 1
+          : value == 'no' || value == 'false'
+          ? 0
+          : -1;
+      int milliseconds(String? value) {
+        final parsed = double.tryParse(value ?? '');
+        return parsed != null && parsed.isFinite && parsed >= 0 && parsed <= 604800 ? (parsed * 1000).round() : -1;
+      }
+
+      _diagnostic(
+        'eof_state',
+        values: {
+          'native_eof': flag(values[0]),
+          'native_seeking': flag(values[1]),
+          'native_position_ms': milliseconds(values[2]),
+          'native_duration_ms': milliseconds(values[3]),
+          'expected_duration_ms': session.expectedDurationMs,
+          'learned_duration_ms': _learnedDurationMs,
+          'rendered': player.state.hasRenderedFrame ? 1 : 0,
+        },
+      );
       if (values[0] != 'yes' && values[0] != 'true' || values[1] == 'yes' || values[1] == 'true') return;
       if (_seekTarget != null || _openingPosition != null || !player.state.hasRenderedFrame) {
         _recoverInterrupted();
@@ -668,6 +805,11 @@ class TedPlayback extends ChangeNotifier {
       if (_durationRejected || session.expectedDurationMs > 0 && _learnedDurationMs == 0) return;
       if (durationMs <= 0 && _position <= Duration.zero) return;
       if (durationMs > 0 && durationMs - _position.inMilliseconds > 2000) {
+        _diagnostic(
+          'eof_rejected',
+          code: 'before_duration',
+          values: {'remaining_ms': durationMs - _position.inMilliseconds},
+        );
         _record('progress');
         _recoverInterrupted();
         return;
@@ -678,6 +820,7 @@ class TedPlayback extends ChangeNotifier {
     } catch (_) {
       // An unreadable native state is not evidence of completion. A pending
       // load/seek still has its bounded landing watchdog.
+      if (!_closed && !_stopping) _diagnostic('eof_state_failed', code: 'native_state_unavailable');
     } finally {
       if (_checkingEndGeneration == generation) _checkingEndGeneration = null;
     }

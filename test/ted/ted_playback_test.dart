@@ -206,6 +206,73 @@ void main() {
     );
   });
 
+  test('decoder bursts have bounded session context and never copy private native text', () async {
+    final f = ControlFixture();
+    await withMockPlayerChannels(
+      methodChannelName: 'com.plezy/mpv_player',
+      eventChannelName: 'com.plezy/mpv_player/events',
+      methodHandler: f.method,
+      testBody: () async {
+        try {
+          await f.open();
+          MemoryLogOutput.clearLogs();
+          for (var i = 0; i < 300; i++) {
+            f.player.handlePlayerEvent('log-message', {
+              'prefix': 'vd',
+              'level': 'warn',
+              'text': 'Error while decoding frame (hardware decoding)! https://PRIVATE.invalid/?token=PRIVATE',
+            });
+          }
+          await Future<void>.delayed(Duration.zero);
+          final warnings = MemoryLogOutput.getLogs()
+              .map((e) => e.message)
+              .where((m) => m.contains('TED playback: phase=native_warning '))
+              .toList();
+          expect(warnings.length, 9);
+          expect(warnings.every((m) => m.contains('session=$sessionId') && m.contains('code=hardware_decode')), true);
+          expect(warnings.any((m) => m.contains('count=256')), true);
+          expect(warnings.every((m) => !m.contains('PRIVATE')), true);
+          expect(f.playback.failure, isNull);
+        } finally {
+          await f.close();
+        }
+      },
+    );
+  });
+
+  test('premature EOF records native and confirmed timing without manufacturing natural completion', () async {
+    final f = ControlFixture();
+    await withMockPlayerChannels(
+      methodChannelName: 'com.plezy/mpv_player',
+      eventChannelName: 'com.plezy/mpv_player/events',
+      methodHandler: f.method,
+      testBody: () async {
+        try {
+          await f.open();
+          MemoryLogOutput.clearLogs();
+          f.player.handlePlayerEvent('playback-restart', {'positionSeconds': 86.0});
+          await Future<void>.delayed(Duration.zero); // confirm a decoded frame, independently of position throttling
+          f.nativeEof = true;
+          f.nativePosition = 86.0;
+          f.player.handlePropertyChange('eof-reached', true);
+          for (var i = 0; i < 8; i++) {
+            await Future<void>.delayed(Duration.zero);
+          }
+          final messages = MemoryLogOutput.getLogs().map((e) => e.message).toList();
+          final state = messages.singleWhere((m) => m.contains('phase=eof_state '));
+          expect(state, contains('native_position_ms=86000'));
+          expect(state, contains('native_duration_ms=100000'));
+          expect(state, contains('confirmed_ms=86000'));
+          expect(messages.any((m) => m.contains('code=before_duration') && m.contains('remaining_ms=14000')), true);
+          expect(f.playback.completedNaturally, false);
+          expect(f.reports.every((r) => r['natural_eof'] == false), true);
+        } finally {
+          await f.close();
+        }
+      },
+    );
+  });
+
   for (final offline in [false, true]) {
     test('backward seek checkpoints confirmed viewing before native entry (offline=$offline)', () async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());

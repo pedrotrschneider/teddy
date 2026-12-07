@@ -9,3 +9,8 @@ xcrun swiftc -module-cache-path "$trace_check_dir/modules" \
   "$project_root/scripts/checks/test_mpv_startup_trace.swift" \
   -o "$trace_check_dir/check"
 "$trace_check_dir/check"
+xcrun swiftc -module-cache-path "$trace_check_dir/modules" \
+  "$project_root/macos/Runner/TeddySystemActivity.swift" \
+  "$project_root/scripts/checks/test_teddy_wake_policy.swift" \
+  -o "$trace_check_dir/wake-check"
+"$trace_check_dir/wake-check"

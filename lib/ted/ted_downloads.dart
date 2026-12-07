@@ -19,6 +19,7 @@ import 'ted_download_watch.dart';
 import 'ted_metadata_models.dart';
 import 'ted_download_storage.dart';
 import 'ted_download_plan.dart';
+import 'ted_download_diagnostics.dart';
 import '../services/settings_service.dart';
 import '../services/connectivity_probe.dart';
 import '../utils/connectivity_link_type.dart';
@@ -1154,6 +1155,31 @@ class TedDownloads extends ChangeNotifier {
     final dir = directory(id);
     final partial = File(p.join(dir.path, 'media.partial')), finalFile = File(p.join(dir.path, 'media.bin'));
     final d = TedDownloadDescriptor(v['session'] as String, v['url'] as String, v['etag'] as String, v['bytes'] as int);
+    var stage = 'directory', rangeStart = -1, rangeEnd = -1, status = 0;
+    var nativeState = 'none', cause = 'none', osCode = 0, failureReason = 'unknown';
+    String? clientRequestId, serverRequestId;
+    var chunkBytes = -1, rangeMatch = -1, etagMatch = -1, encodingIdentity = -1;
+    final timing = Stopwatch()..start();
+    void failure(String code) => appLogger.w(
+      'TED download: phase=failed download=$id session=${d.session} code=$code stage=$stage '
+      'cause=$cause reason=$failureReason os_code=$osCode http_status=$status native_status=$nativeState '
+      'received=${v['received']} expected_bytes=${d.bytes} range_start=$rangeStart range_end=$rangeEnd '
+      'chunk_bytes=$chunkBytes range_match=$rangeMatch etag_match=$etagMatch encoding_identity=$encodingIdentity '
+      'elapsed_ms=${timing.elapsedMilliseconds} client_request_id=${clientRequestId ?? "none"} '
+      'server_request_id=${serverRequestId ?? "none"}',
+    );
+    void observe(TaskStatusUpdate result) {
+      status =
+          result.responseStatusCode ??
+          (result.exception is TaskHttpException ? (result.exception as TaskHttpException).httpResponseCode : 0);
+      nativeState = result.status.name;
+      cause = tedDownloadErrorCategory(result.exception);
+      osCode = tedDownloadOsCode(result.exception);
+      failureReason = tedDownloadErrorReason(result.exception);
+      final responseId = result.responseHeaders?['x-ted-request-id'];
+      serverRequestId = tedUuid(responseId ?? '') ? responseId : null;
+    }
+
     Future<void> persist() async {
       await store.saveDownload(owner, v);
       _changed();
@@ -1179,6 +1205,7 @@ class TedDownloads extends ChangeNotifier {
         throw const TedFailure('download_changed');
       }
       if (await partial.exists() && await partial.length() < received) throw const TedFailure('download_changed');
+      stage = 'partial_open';
       final file = await partial.open(mode: FileMode.append);
       try {
         await file.truncate(received);
@@ -1197,11 +1224,22 @@ class TedDownloads extends ChangeNotifier {
           fence();
           final size = settings.read(SettingsService.teddyDownloadChunkMiB) * 1024 * 1024;
           final start = v['received'] as int, end = min(start + size - 1, d.bytes - 1);
+          rangeStart = start;
+          rangeEnd = end;
+          chunkBytes = rangeMatch = etagMatch = encodingIdentity = -1;
+          stage = 'chunk_prepare';
           final chunk = File(p.join(dir.path, 'chunk'));
           if (await chunk.exists()) await chunk.delete();
+          stage = 'authorization';
           var headers = await client.auth.headers();
           fence();
           Future<TaskStatusUpdate> transfer() async {
+            clientRequestId = const Uuid().v4();
+            serverRequestId = null;
+            status = 0;
+            nativeState = 'none';
+            cause = 'none';
+            stage = 'native_transfer';
             var reporting = true, lastReceived = start;
             final began = progressClock?.call() ?? _clock.elapsed;
             var lastTime = began;
@@ -1215,6 +1253,8 @@ class TedDownloads extends ChangeNotifier {
                     'Range': 'bytes=$start-$end',
                     'If-Match': d.etag,
                     'Accept-Encoding': 'identity',
+                    'X-TED-Client-Request-ID': clientRequestId!,
+                    if (settings.read(SettingsService.enableDebugLogging)) 'X-TED-Detailed-Media': '1',
                   },
                   filename: 'chunk',
                   directory: dir.path,
@@ -1251,35 +1291,47 @@ class TedDownloads extends ChangeNotifier {
           }
 
           var result = await transfer();
+          observe(result);
           fence();
           if (result.responseStatusCode == 401) {
+            stage = 'authorization_retry';
             final current = await client.auth.headers();
             if (current['Authorization'] == headers['Authorization']) await client.auth.refresh();
             headers = await client.auth.headers();
             fence();
             if (await chunk.exists()) await chunk.delete();
             result = await transfer();
+            observe(result);
             fence();
           }
           if (result.status != TaskStatus.complete) {
             throw TedFailure(result.responseStatusCode == 409 ? 'download_changed' : 'download_failed');
           }
-          d.validateRange(
-            result.responseStatusCode ?? 0,
-            result.responseHeaders ?? {},
-            start,
-            end,
-            await chunk.length(),
-          );
+          stage = 'range_validate';
+          chunkBytes = await chunk.length();
+          final responseHeaders = result.responseHeaders ?? {};
+          rangeMatch = responseHeaders['content-range'] == 'bytes $start-$end/${d.bytes}' ? 1 : 0;
+          etagMatch = responseHeaders['etag'] == d.etag ? 1 : 0;
+          encodingIdentity = (responseHeaders['content-encoding'] ?? 'identity') == 'identity' ? 1 : 0;
+          d.validateRange(result.responseStatusCode ?? 0, result.responseHeaders ?? {}, start, end, chunkBytes);
+          stage = 'chunk_append';
           await for (final bytes in chunk.openRead()) {
             fence();
             await file.writeFrom(bytes);
           }
+          stage = 'partial_flush';
           await file.flush();
           fence();
           v['received'] = end + 1;
+          stage = 'checkpoint_save';
           await persist();
+          stage = 'chunk_cleanup';
           await chunk.delete();
+          appLogger.i(
+            'TED download: phase=range_complete download=$id session=${d.session} range_start=$start range_end=$end '
+            'http_status=$status received=${v['received']} elapsed_ms=${timing.elapsedMilliseconds} '
+            'client_request_id=$clientRequestId server_request_id=${serverRequestId ?? "none"}',
+          );
         }
       } finally {
         await file.close();
@@ -1287,15 +1339,19 @@ class TedDownloads extends ChangeNotifier {
       fence();
       // Assets are original bounded bytes. Metadata is already durable; failed
       // sidecars/artwork remain visible and retryable instead of vanishing.
+      stage = 'assets';
       await _assets(v);
       fence();
       // Persist the publication boundary before rename so rename-before-commit
       // recovery retains it. Completion/artwork retries must never move it.
       v['downloaded_at'] = DateTime.now().toUtc().toIso8601String();
+      stage = 'publication_save';
       await persist();
       fence();
+      stage = 'publication_rename';
       await partial.rename(finalFile.path);
       v['status'] = 'complete';
+      stage = 'complete_save';
       await persist();
       appLogger.i('TED download: phase=complete download=$id received=${v['received']}');
     } on TedFailure catch (e) {
@@ -1303,14 +1359,17 @@ class TedDownloads extends ChangeNotifier {
       v['status'] = e.code == 'download_paused' ? 'paused' : 'failed';
       v['error'] = e.code;
       if (e.code != 'download_paused') {
-        appLogger.w('TED download: phase=failed download=$id code=${e.code} received=${v['received']}');
+        failure(e.code);
       }
       await persist();
-    } catch (_) {
+    } catch (error) {
       _transfers.remove(id);
       v['status'] = 'failed';
       v['error'] = 'download_failed';
-      appLogger.w('TED download: phase=failed download=$id code=download_failed received=${v['received']}');
+      cause = tedDownloadErrorCategory(error);
+      osCode = tedDownloadOsCode(error);
+      failureReason = tedDownloadErrorReason(error);
+      failure('download_failed');
       await persist();
     }
   }
