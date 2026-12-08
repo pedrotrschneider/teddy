@@ -253,6 +253,8 @@ void main() {
       await mount(tester, client, tv: true);
       await key(tester, LogicalKeyboardKey.arrowUp);
       await key(tester, LogicalKeyboardKey.enter);
+      expect(focused(type), true);
+      await key(tester, LogicalKeyboardKey.arrowRight);
       expect(focused(field), true);
       await key(tester, LogicalKeyboardKey.arrowDown);
       final hub = tester.state<HubSectionState>(shelf('movie'));

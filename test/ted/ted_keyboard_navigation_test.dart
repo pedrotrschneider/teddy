@@ -248,6 +248,8 @@ void main() {
       expect(rail(tester, 0).isSelected, true);
       await press(tester, LogicalKeyboardKey.enter);
       expect(rail(tester, 3).isSelected, true);
+      expect(focused(find.byKey(const ValueKey('search-type'))), true);
+      await press(tester, LogicalKeyboardKey.arrowRight);
       expect(focused(find.byType(TextField)), true);
       await press(tester, LogicalKeyboardKey.arrowDown);
       expect(find.byType(MediaCard).evaluate().any((element) => focused(find.byWidget(element.widget))), true);
@@ -260,6 +262,9 @@ void main() {
         await press(tester, LogicalKeyboardKey.escape);
       }
       expect(rail(tester, 3).focusNode.hasPrimaryFocus, true);
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(focused(find.byKey(const ValueKey('search-type'))), true);
+      expect(focused(find.byType(TextField)), false);
       expect(tester.takeException(), isNull);
     }
   });
@@ -330,7 +335,7 @@ void main() {
       client.heldShow!.completeError(const TedFailure('catalog_unavailable'));
       await settle(tester);
       expect(rail(tester, 3).isSelected, true);
-      expect(focused(find.byType(TextField)), true);
+      expect(focused(find.byKey(const ValueKey('search-type'))), true);
       expect(find.descendant(of: find.byType(TedBrowseHeader), matching: find.byType(Text)), findsNothing);
       expect(find.byType(MediaCard), findsWidgets);
       expect(find.text(const TedFailure('catalog_unavailable').message), findsNothing);
@@ -1072,7 +1077,7 @@ void main() {
     await tester.pump();
     client.heldHome!.complete([]);
     await settle(tester);
-    expect(focused(find.byType(TextField)), true);
+    expect(focused(find.byKey(const ValueKey('search-type'))), true);
     expect(rail(tester, 3).isSelected, true);
     await press(tester, LogicalKeyboardKey.arrowDown);
     expect(focused(find.byKey(const ValueKey('continue-watching'))), false);

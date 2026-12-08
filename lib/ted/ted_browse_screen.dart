@@ -622,8 +622,8 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
       }
       // Clear before requesting focus: a delayed response must not steal it back.
       _activationOrigin = null;
-      if (_section == 'search' && _searchFocus.context != null) {
-        _searchFocus.requestFocus();
+      if (_section == 'search' && _searchTypeFocus.context != null) {
+        _searchTypeFocus.requestFocus();
         return;
       }
       if (_section == 'downloads') {
