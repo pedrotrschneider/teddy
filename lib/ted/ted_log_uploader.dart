@@ -60,7 +60,7 @@ class TedLogUploader {
     this.send,
     bool Function()? networkAllowed,
   }) : now = now ?? DateTime.now,
-       networkAllowed = networkAllowed ?? (() => TedSystemActivity.instance.networkAllowed),
+       networkAllowed = networkAllowed ?? (() => TedSystemActivity.instance.backgroundWorkAllowed),
        platform = platform ?? Platform.operatingSystem,
        version = version ?? teddyReleaseVersion {
     _enabled.addListener(_settingChanged);

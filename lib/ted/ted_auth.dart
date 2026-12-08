@@ -12,6 +12,11 @@ import 'ted_models.dart';
 import 'ted_version.dart';
 import 'ted_system_activity.dart';
 
+/// Raised only before the pending marker, never after a token may be spent.
+class _BackgroundRefreshDeferred implements Exception {
+  const _BackgroundRefreshDeferred();
+}
+
 Duration? tedRetryAfter(String? value) {
   if (value == null) return null;
   final seconds = int.tryParse(value);
@@ -35,9 +40,11 @@ class TedAuth {
   final Duration sourceLookupTimeout;
   final bool Function() networkAllowed;
   final Future<bool> Function() beforeRefresh;
+  final bool Function() backgroundWorkAllowed;
   TedCredentials? _credentials;
   Future<void> _tail = Future<void>.value();
   Future<void>? _refreshing;
+  bool _refreshForegroundOnly = false;
   bool _closed = false;
   int _epoch = 0;
   String? _deviceId;
@@ -57,10 +64,12 @@ class TedAuth {
     String? deviceId,
     bool Function()? networkAllowed,
     Future<bool> Function()? beforeRefresh,
+    bool Function()? backgroundWorkAllowed,
   }) : client = client ?? http.Client(),
        now = now ?? DateTime.now,
        networkAllowed = networkAllowed ?? (() => TedSystemActivity.instance.networkAllowed),
        beforeRefresh = beforeRefresh ?? (() => TedSystemActivity.instance.beforeRefresh()),
+       backgroundWorkAllowed = backgroundWorkAllowed ?? (() => TedSystemActivity.instance.backgroundWorkAllowed),
        // A named private initializing formal would hide the bootstrap argument.
        // ignore: prefer_initializing_formals
        _deviceId = deviceId;
@@ -134,7 +143,9 @@ class TedAuth {
 
   Future<void> _rotate() => _exclusive(() async {
     // Before the pending marker: a deferred rotation has no uncertain effects.
-    if (!networkAllowed() || !await beforeRefresh() || !networkAllowed()) throw const TedFailure('unavailable');
+    _requireRotationAdmission();
+    if (!await beforeRefresh()) throw const TedFailure('unavailable');
+    _requireRotationAdmission();
     final old = _credentials;
     if (old == null || !now().isBefore(old.tokens.refreshExpiresAt) || !now().isBefore(old.tokens.familyExpiresAt)) {
       _credentials = null;
@@ -169,7 +180,8 @@ class TedAuth {
     } catch (_) {
       appLogger.w(
         'TED auth: phase=refresh_uncertain_sign_in_required stage=$stage '
-        'elapsed_ms=${timing.elapsedMilliseconds} network_allowed=${networkAllowed() ? 1 : 0}',
+        'elapsed_ms=${timing.elapsedMilliseconds} network_allowed=${networkAllowed() ? 1 : 0} '
+        'foreground_only=${_refreshForegroundOnly ? 1 : 0} background_work_allowed=${backgroundWorkAllowed() ? 1 : 0}',
       );
       // Never retry the old refresh token after uncertain commit/save. Pending
       // state is retained for crash recovery; a new login creates a new family.
@@ -179,27 +191,58 @@ class TedAuth {
     }
   });
 
-  Future<void> refresh() {
+  void _requireRotationAdmission() {
+    if (!networkAllowed()) throw const TedFailure('unavailable');
+    if (_refreshForegroundOnly && !backgroundWorkAllowed()) throw const _BackgroundRefreshDeferred();
+  }
+
+  void _requireAdmission(bool foregroundOnly) {
+    if (!networkAllowed() || foregroundOnly && !backgroundWorkAllowed()) throw const TedFailure('unavailable');
+  }
+
+  Future<void> _awaitRefresh(Future<void> operation, bool foregroundOnly) async {
+    try {
+      await operation;
+    } on _BackgroundRefreshDeferred {
+      // Only a pre-marker deferral may be retried. Actual rotation/save
+      // uncertainty still clears credentials and requires sign-in above.
+      if (foregroundOnly || _closed || _credentials == null) throw const TedFailure('unavailable');
+      await refresh();
+    }
+  }
+
+  /// Discretionary callers are checked again inside the serialized rotation.
+  /// Media/download callers can promote that queued work before its marker.
+  Future<void> refresh({bool foregroundOnly = false}) {
+    if (foregroundOnly && !backgroundWorkAllowed()) return Future.error(const TedFailure('unavailable'));
     final active = _refreshing;
-    if (active != null) return active;
+    if (active != null) {
+      if (!foregroundOnly) _refreshForegroundOnly = false;
+      return _awaitRefresh(active, foregroundOnly);
+    }
+    _refreshForegroundOnly = foregroundOnly;
     late final Future<void> operation;
     operation = _rotate().whenComplete(() {
       if (identical(_refreshing, operation)) _refreshing = null;
     });
     _refreshing = operation;
-    return operation;
+    return _awaitRefresh(operation, foregroundOnly);
   }
 
-  Future<Map<String, String>> headers() async {
+  Future<Map<String, String>> headers({bool foregroundOnly = false}) async {
     if (_closed || _credentials == null) throw const TedFailure('sign_in_required');
-    if (!networkAllowed()) throw const TedFailure('unavailable');
-    if (_refreshing != null) await _refreshing;
+    _requireAdmission(foregroundOnly);
+    if (_refreshing != null) await refresh(foregroundOnly: foregroundOnly);
+    _requireAdmission(foregroundOnly);
     final value = _credentials;
     if (value == null) throw const TedFailure('sign_in_required');
     // A one-second safety margin works with short development TTLs too.
-    if (!now().add(const Duration(seconds: 1)).isBefore(value.tokens.accessExpiresAt)) await refresh();
+    if (!now().add(const Duration(seconds: 1)).isBefore(value.tokens.accessExpiresAt)) {
+      await refresh(foregroundOnly: foregroundOnly);
+    }
     final token = _credentials?.tokens.access;
     if (_closed || token == null) throw const TedFailure('sign_in_required');
+    _requireAdmission(foregroundOnly);
     return {
       'Authorization': 'Bearer $token',
       'X-Teddy-Compatibility-Version': teddyCompatibilityVersion,
@@ -212,8 +255,11 @@ class TedAuth {
     String path, {
     Map<String, dynamic>? body,
     Future<void>? abortTrigger,
+    bool foregroundOnly = false,
   }) async {
-    return _object(await _authenticated(method, path, body: body, abortTrigger: abortTrigger));
+    return _object(
+      await _authenticated(method, path, body: body, abortTrigger: abortTrigger, foregroundOnly: foregroundOnly),
+    );
   }
 
   Future<Map<String, dynamic>> uploadLogs(Map<String, dynamic> batch, {Future<void>? abortTrigger}) async => _object(
@@ -224,6 +270,7 @@ class TedAuth {
       compress: true,
       maxBytes: 16384,
       abortTrigger: abortTrigger,
+      foregroundOnly: true,
     ),
   );
 
@@ -234,7 +281,8 @@ class TedAuth {
     return _authenticated('GET', '/api/client/v1/accounts/$id/avatar', maxBytes: 512 << 10);
   }
 
-  Future<http.Response> profilePicture() => _authenticated('GET', '/api/client/v1/account/avatar', maxBytes: 512 << 10);
+  Future<http.Response> profilePicture() =>
+      _authenticated('GET', '/api/client/v1/account/avatar', maxBytes: 512 << 10, foregroundOnly: true);
 
   /// Artwork uses the same rotating credential owner as API/player requests.
   /// Tokens never become image URLs or enter a global network-image cache.
@@ -257,8 +305,9 @@ class TedAuth {
     int maxBytes = 2 << 20,
     Future<void>? abortTrigger,
     bool compress = false,
+    bool foregroundOnly = false,
   }) async {
-    final first = await headers();
+    final first = await headers(foregroundOnly: foregroundOnly);
     final base = server!;
     final epoch = _epoch;
     var response = await _send(
@@ -270,22 +319,26 @@ class TedAuth {
       maxBytes: maxBytes,
       abortTrigger: abortTrigger,
       compress: compress,
+      foregroundOnly: foregroundOnly,
     );
     if (epoch != _epoch || _closed) throw const TedFailure('sign_in_required');
     if (response.statusCode == 401) {
       // Another waiting API request may already have rotated this credential.
       if (_credentials == null) throw const TedFailure('sign_in_required');
-      if (first['Authorization'] == 'Bearer ${_credentials!.tokens.access}') await refresh();
+      if (first['Authorization'] == 'Bearer ${_credentials!.tokens.access}') {
+        await refresh(foregroundOnly: foregroundOnly);
+      }
       if (epoch != _epoch || _closed) throw const TedFailure('sign_in_required');
       response = await _send(
         base,
         method,
         path,
-        headers: await headers(),
+        headers: await headers(foregroundOnly: foregroundOnly),
         body: body,
         maxBytes: maxBytes,
         abortTrigger: abortTrigger,
         compress: compress,
+        foregroundOnly: foregroundOnly,
       );
       if (epoch != _epoch || _closed) throw const TedFailure('sign_in_required');
       if (response.statusCode == 401) {
@@ -340,11 +393,12 @@ class TedAuth {
     int maxBytes = 2 << 20,
     Future<void>? abortTrigger,
     bool compress = false,
+    bool foregroundOnly = false,
   }) async {
     if (_closed || !path.startsWith('/api/client/v1/') || path.contains('://') || path.contains('#')) {
       throw const TedFailure('invalid_response');
     }
-    if (path != '/api/client/v1/auth/refresh' && !networkAllowed()) throw const TedFailure('unavailable');
+    if (path != '/api/client/v1/auth/refresh') _requireAdmission(foregroundOnly);
     final timing = Stopwatch()..start();
     final category = path.split('/').length > 4 ? path.split('/')[4].split('?').first : 'request';
     final abort = Completer<void>();

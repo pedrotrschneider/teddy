@@ -1001,6 +1001,7 @@ class TedClient {
       'POST',
       '/api/client/v1/downloads/watch-state',
       body: {'media': media.map((v) => v.toJson()).toList()},
+      foregroundOnly: true,
     );
     try {
       final result = <TedMediaIdentity, TedDownloadWatch>{};
@@ -1163,11 +1164,16 @@ class TedClient {
     );
   }
 
-  Future<void> events(List<Map<String, dynamic>> events, {List<Map<String, dynamic>> sessions = const []}) async {
+  Future<void> events(
+    List<Map<String, dynamic>> events, {
+    List<Map<String, dynamic>> sessions = const [],
+    bool foregroundOnly = false,
+  }) async {
     final result = await auth.json(
       'POST',
       '/api/client/v1/playback/events',
       body: {'events': events, 'sessions': sessions},
+      foregroundOnly: foregroundOnly,
     );
     try {
       final acknowledged = result['events'] as List;

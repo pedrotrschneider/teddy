@@ -272,7 +272,7 @@ class TedLocalStore {
               .getSingle())
           .read<int>('n');
 
-  Future<void> flush(TedClient client, String scope) {
+  Future<void> flush(TedClient client, String scope, {bool foregroundOnly = false}) {
     if (_closing) return Future.error(StateError('Device storage is closing'));
     if (_upload != null) return _upload!;
     late final Future<void> operation;
@@ -302,7 +302,7 @@ class TedLocalStore {
                 registrations[value['id'] as String] = value;
               }
             }
-            await client.events(events, sessions: registrations.values.toList());
+            await client.events(events, sessions: registrations.values.toList(), foregroundOnly: foregroundOnly);
             appLogger.i(
               'TED viewing sync: phase=acknowledged events=${events.length} sessions=${registrations.length}',
             );

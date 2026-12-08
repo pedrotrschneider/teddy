@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plezy/ted/ted_system_activity.dart';
 
@@ -21,6 +22,31 @@ void main() {
   }
 
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  test('Android startup snapshots paused state and foreground resume reopens discretionary work only', () async {
+    final binding = TestWidgetsFlutterBinding.ensureInitialized();
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    for (final state in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      binding.handleAppLifecycleStateChanged(state);
+    }
+    final activity = TedSystemActivity(nativeSleep: false, pauseBackgroundWork: true);
+    try {
+      await activity.start();
+      expect(activity.backgroundWorkAllowed, false);
+      expect(activity.networkAllowed, true);
+      var changes = 0;
+      activity.addListener(() => changes++);
+      for (final state in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        binding.handleAppLifecycleStateChanged(state);
+      }
+      expect(changes, 1);
+      expect(activity.backgroundWorkAllowed, true);
+      expect(activity.networkAllowed, true);
+    } finally {
+      activity.dispose();
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+  });
 
   test('a delayed initial snapshot cannot undo a system sleep event', () async {
     final snapshot = Completer<Object?>(), entered = Completer<void>();

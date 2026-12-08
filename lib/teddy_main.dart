@@ -346,18 +346,20 @@ class _TeddyHomeState extends State<TeddyHome> {
   }
 
   void _syncHistory() {
-    if (!TedSystemActivity.instance.networkAllowed || _profiles.accessUnavailable || _showProfiles) return;
+    if (!TedSystemActivity.instance.backgroundWorkAllowed || _profiles.accessUnavailable || _showProfiles) return;
     _logUploader?.resume();
     _downloads.pumpQueue();
     unawaited(_downloads.applyPolicies().catchError((Object _) {}));
     if (_shutdown?.closing ?? false) return;
     _refreshPicture();
     final scope = tedOfflineScope(_auth);
-    if (scope != null && _auth.signedIn) unawaited(widget.store.flush(_client, scope).catchError((Object _) {}));
+    if (scope != null && _auth.signedIn) {
+      unawaited(widget.store.flush(_client, scope, foregroundOnly: true).catchError((Object _) {}));
+    }
   }
 
   void _systemActivityChanged() {
-    if (!mounted || !TedSystemActivity.instance.networkAllowed || (_shutdown?.closing ?? false)) return;
+    if (!mounted || !TedSystemActivity.instance.backgroundWorkAllowed || (_shutdown?.closing ?? false)) return;
     _syncHistory();
     unawaited(_logUploader?.flush());
   }
@@ -372,7 +374,7 @@ class _TeddyHomeState extends State<TeddyHome> {
   }
 
   void _refreshPicture({bool force = false}) {
-    if (!TedSystemActivity.instance.networkAllowed) return;
+    if (!TedSystemActivity.instance.backgroundWorkAllowed) return;
     final auth = _auth;
     unawaited(
       _pictures.refresh(

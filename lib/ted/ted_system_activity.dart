@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import '../utils/app_logger.dart';
 
@@ -12,14 +12,19 @@ class TedSystemActivity extends ChangeNotifier {
   static final instance = TedSystemActivity();
   final MethodChannel channel;
   final bool nativeSleep;
+  final bool pauseBackgroundWork;
+  AppLifecycleListener? _lifecycle;
+  bool _foreground = true;
   bool _networkAllowed = true;
   int _sequence = -1;
   Future<void>? _starting;
   bool get networkAllowed => _networkAllowed;
+  bool get backgroundWorkAllowed => _networkAllowed && (!pauseBackgroundWork || _foreground);
 
-  TedSystemActivity({MethodChannel? channel, bool? nativeSleep})
+  TedSystemActivity({MethodChannel? channel, bool? nativeSleep, bool? pauseBackgroundWork})
     : channel = channel ?? const MethodChannel('com.entertainmentdistrict.teddy/system_activity'),
-      nativeSleep = nativeSleep ?? Platform.isMacOS;
+      nativeSleep = nativeSleep ?? Platform.isMacOS,
+      pauseBackgroundWork = pauseBackgroundWork ?? Platform.isAndroid;
 
   Future<void> start() => _starting ??= _start();
 
@@ -40,6 +45,20 @@ class TedSystemActivity extends ChangeNotifier {
   }
 
   Future<void> _start() async {
+    if (pauseBackgroundWork) {
+      _foreground = WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+      _lifecycle = AppLifecycleListener(
+        onStateChange: (state) {
+          final previous = backgroundWorkAllowed;
+          _foreground = state == AppLifecycleState.resumed;
+          appLogger.i(
+            'TED system: phase=app_activity state=${state.name} '
+            'background_work_allowed=${backgroundWorkAllowed ? 1 : 0}',
+          );
+          if (previous != backgroundWorkAllowed) notifyListeners();
+        },
+      );
+    }
     if (!nativeSleep) return;
     _networkAllowed = false;
     channel.setMethodCallHandler((call) async {
@@ -73,6 +92,7 @@ class TedSystemActivity extends ChangeNotifier {
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
     if (nativeSleep) channel.setMethodCallHandler(null);
     super.dispose();
   }

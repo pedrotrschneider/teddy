@@ -40,6 +40,8 @@ Credentials live in one verified OS-backed bundle using flutter_secure_storage10
 
 On Mac, new authenticated requests and background upload/sync admissions wait through system sleep and maintenance wakes, resuming after normal wake. An inactive window or display sleep alone does not suspend an awake Mac's transfers. Work already in flight can still be interrupted by sleep; an uncertain refresh continues to require sign-in, preserving downloaded content and pending reports.
 
+On Android, diagnostic uploads, periodic viewing-report sync, avatar refresh and downloaded-watch status requests wait while the app is inactive, hidden or paused. Logs and viewing reports remain queued and resume when the app returns to the foreground. Active playback, next-episode preparation and downloads retain their authentication path. The foreground check is repeated before a token rotation becomes pending; an active transfer can join a queued refresh without creating a second rotation. A refresh already sent before backgrounding still requires sign-in if its result becomes uncertain.
+
 ## Browsing and navigation
 
 Source Favorite cache changes follow the selected movie/series/episode scope: grouped episodes share updates within a series, while unrelated titles and other profiles remain separate. Existing stored preferences are preserved. For the AIOStreams trial, TED parses and removes the versioned metadata footer before sending descriptions; use source-picker **Reload** after deploying the server change to replace older cached results. See [TED's trial guidance](../ted/README.md#account-and-provider-setup).
