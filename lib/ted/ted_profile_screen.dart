@@ -162,6 +162,7 @@ class _ProfileChoiceState extends State<_ProfileChoice> {
     onSelect: widget.onSelect,
     canRequestFocus: widget.onSelect != null,
     autoScroll: false, // The containing region reveals the whole tile, including its name.
+    focusScale: 1.10,
     delegateFocusBorder: true,
     child: MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
@@ -176,23 +177,39 @@ class _ProfileChoiceState extends State<_ProfileChoice> {
               Builder(
                 builder: (context) {
                   final focused = CardFocusScope.maybeOf(context) == true;
-                  return AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
-                    width: widget.diameter,
-                    height: widget.diameter,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: widget.color,
-                      border: Border.all(
-                        color: focused
-                            ? Colors.white
-                            : Theme.of(context).colorScheme.onSurface.withValues(
+                  return SizedBox.square(
+                    dimension: widget.diameter + 20,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Positioned.fill(
+                          child: AnimatedContainer(
+                            key: ValueKey('profile-focus-${widget.label}'),
+                            duration: const Duration(milliseconds: 150),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(color: focused ? Colors.white : Colors.transparent, width: 3),
+                            ),
+                          ),
+                        ),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 150),
+                          width: widget.diameter,
+                          height: widget.diameter,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: widget.color,
+                            border: Border.all(
+                              color: Theme.of(context).colorScheme.onSurface.withValues(
                                 alpha: _hovered && widget.onSelect != null ? .65 : .18,
                               ),
-                        width: focused ? 3 : 1.5,
-                      ),
+                              width: 1.5,
+                            ),
+                          ),
+                          child: Center(child: widget.child),
+                        ),
+                      ],
                     ),
-                    child: Center(child: widget.child),
                   );
                 },
               ),

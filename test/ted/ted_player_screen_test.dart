@@ -15,6 +15,8 @@ import 'package:plezy/ted/ted_models.dart';
 import 'package:plezy/ted/ted_episode_navigation.dart';
 import 'package:plezy/ted/ted_app_shutdown.dart';
 import 'package:plezy/ted/ted_focus_recovery.dart';
+import 'package:plezy/ted/teddy_display_borders.dart';
+import 'package:plezy/ted/teddy_ui_scale.dart';
 import 'package:plezy/widgets/overlay_sheet.dart';
 import 'package:plezy/widgets/focusable_list_tile.dart';
 import 'package:plezy/theme/mono_theme.dart';
@@ -45,62 +47,104 @@ void main() {
     }
     LocaleSettings.setLocaleSync(AppLocale.en);
   });
-  testWidgets('the full controls leave the native video visible after its first frame', (tester) async {
-    final f = ControlFixture();
-    final boundary = GlobalKey();
-    await withMockPlayerChannels(
-      methodChannelName: 'com.plezy/mpv_player',
-      eventChannelName: 'com.plezy/mpv_player/events',
-      methodHandler: f.method,
-      testBody: () async {
-        await f.auth.login('https://ted.example', 'fixture', '', 'Video composition fixture');
-        await tester.pumpWidget(
-          RepaintBoundary(
-            key: boundary,
-            child: MaterialApp(
-              theme: monoTheme(dark: true),
-              home: TeddyPlayer(
-                client: TedClient(f.auth),
-                player: f.player,
-                title: 'Fixture video',
-                session: const TedPlaybackSession(
-                  sessionId,
-                  TedMediaIdentity('movie', 'tt1234567'),
-                  mediaPath,
-                  100000,
-                  0,
+  for (final sample in [(border: 0, scale: 100), (border: 50, scale: 75), (border: 100, scale: 150)]) {
+    testWidgets('calibrated app leaves native video visible with border ${sample.border} and scale ${sample.scale}', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final settings = await SettingsService.getInstance();
+      await settings.write(SettingsService.teddyDisplayBorderPermille, sample.border);
+      await settings.write(SettingsService.teddyUiScalePercent, sample.scale);
+      final f = ControlFixture();
+      final boundary = GlobalKey();
+      await withMockPlayerChannels(
+        methodChannelName: 'com.plezy/mpv_player',
+        eventChannelName: 'com.plezy/mpv_player/events',
+        methodHandler: f.method,
+        testBody: () async {
+          try {
+            await f.auth.login('https://ted.example', 'fixture', '', 'Video composition fixture');
+            await tester.pumpWidget(
+              RepaintBoundary(
+                key: boundary,
+                child: MaterialApp(
+                  theme: monoTheme(dark: true),
+                  builder: (_, child) => TeddyDisplayBorders(child: TeddyUiScale(child: child!)),
+                  home: TeddyPlayer(
+                    client: TedClient(f.auth),
+                    player: f.player,
+                    title: 'Fixture video',
+                    session: const TedPlaybackSession(
+                      sessionId,
+                      TedMediaIdentity('movie', 'tt1234567'),
+                      mediaPath,
+                      100000,
+                      0,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
-        Future<int?> alpha(Offset point) => tester.runAsync(() async {
-          final image = await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage();
-          final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-          final value = bytes!.getUint8((point.dy.floor() * image.width + point.dx.floor()) * 4 + 3);
-          image.dispose();
-          return value;
-        });
+            );
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 400));
+            Future<Color?> pixel(Offset point) => tester.runAsync(() async {
+              final image = await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage();
+              final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+              final offset = (point.dy.floor() * image.width + point.dx.floor()) * 4;
+              final value = Color.fromARGB(
+                bytes!.getUint8(offset + 3),
+                bytes.getUint8(offset),
+                bytes.getUint8(offset + 1),
+                bytes.getUint8(offset + 2),
+              );
+              image.dispose();
+              return value;
+            });
 
-        final viewport = tester.getCenter(find.byType(Video)) + const Offset(140, 0);
-        expect(await alpha(viewport), 255);
-        f.player.handlePlayerEvent('start-file', null);
-        f.player.handlePlayerEvent('file-loaded', null);
-        f.player.handlePlayerEvent('playback-restart', null);
-        await settlePlayer(tester);
-        expect(await alpha(viewport), 0, reason: 'Flutter must leave the native video plane visible');
-        expect(await alpha(tester.getTopLeft(find.byType(VideoControlsHeader)) + const Offset(22, 22)), greaterThan(0));
-        await tester.pumpWidget(const SizedBox());
-        await settlePlayer(tester);
-        await tester.runAsync(() async {
-          await f.player.dispose();
-        });
-        f.auth.close();
-      },
-    );
-  });
+            final viewport = tester.getCenter(find.byType(Video)) + const Offset(140, 0);
+            expect((await pixel(viewport))!.a, 1);
+            f.player.handlePlayerEvent('start-file', null);
+            f.player.handlePlayerEvent('file-loaded', null);
+            f.player.handlePlayerEvent('playback-restart', null);
+            await settlePlayer(tester);
+            expect(
+              (await pixel(tester.getTopLeft(find.byType(VideoControlsHeader)) + const Offset(22, 22)))!.a,
+              greaterThan(0),
+            );
+            // On a short viewport at large UI scale the visible header/footer
+            // gradients overlap. Use the real chrome hide path before checking
+            // that the app leaves the native video plane completely clear.
+            tester.widget<PlexVideoControls>(find.byType(PlexVideoControls)).chromeController.hide(ignoreHolds: true);
+            await settlePlayer(tester);
+            expect(
+              (await pixel(viewport))!.a,
+              0,
+              reason: 'The app wrapper must leave native video and subtitles visible',
+            );
+            if (sample.border > 0) {
+              for (final edge in [
+                const Offset(1, 360),
+                const Offset(1278, 360),
+                const Offset(640, 1),
+                const Offset(640, 718),
+              ]) {
+                expect(await pixel(edge), Colors.black, reason: 'Only the outer calibrated margins paint black');
+              }
+            }
+          } finally {
+            await tester.pumpWidget(const SizedBox());
+            await settlePlayer(tester);
+            await tester.runAsync(() async {
+              await f.player.dispose();
+            });
+            f.auth.close();
+          }
+        },
+      );
+    });
+  }
 
   TedPlayerExit? lastExit;
   Future<void> mount(

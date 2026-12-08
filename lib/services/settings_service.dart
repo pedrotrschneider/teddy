@@ -736,6 +736,11 @@ class SettingsService extends BaseSharedPreferencesService {
     defaultValue: 100,
     transform: (v) => v.clamp(50, 150),
   );
+  static final teddyDisplayBorderPermille = IntPref(
+    'teddy_display_border_permille',
+    defaultValue: 0,
+    transform: (value) => value.clamp(0, 100),
+  );
   static final posterIndicatorScalePercent = IntPref(
     'poster_indicator_scale_percent',
     defaultValue: 200,
@@ -1549,6 +1554,7 @@ class SettingsService extends BaseSharedPreferencesService {
   /// per-device state plus user-authored player configuration, none of which
   /// should travel between installations.
   static final List<Pref<Object?>> _resetOnlyPrefs = [
+    teddyDisplayBorderPermille,
     customDownloadPathType,
     mediaVersionPreferences,
     localLastPlayedAt,

@@ -50,6 +50,7 @@ class MobileVideoControls extends StatefulWidget {
   final VoidCallback? onBack;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
+  final VoidCallback? onScene;
 
   /// Whether the user can control playback (false in host-only mode for non-host).
   final bool canControl;
@@ -110,6 +111,7 @@ class MobileVideoControls extends StatefulWidget {
     this.onBack,
     this.onNext,
     this.onPrevious,
+    this.onScene,
     this.canControl = true,
     this.hasFirstFrame,
     this.thumbnailDataBuilder,
@@ -388,6 +390,15 @@ class _MobileVideoControlsState extends State<MobileVideoControls> with SingleTi
                 iconSize: 48,
                 onPressed: widget.onNext,
               ),
+              if (widget.onScene != null) ...[
+                const SizedBox(width: 16),
+                CircularControlButton(
+                  semanticLabel: "Who's on screen?",
+                  icon: Symbols.person_search_rounded,
+                  iconSize: 40,
+                  onPressed: widget.canControl ? widget.onScene : null,
+                ),
+              ],
             ],
           ],
         );

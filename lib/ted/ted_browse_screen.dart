@@ -249,6 +249,34 @@ class _RatingsViewportAnchor {
   }
 }
 
+/// A browse session lives only as long as this signed-in shell. Refreshes and
+/// filter changes replace it; pagination and temporary navigation retain it.
+class _CatalogSession {
+  final List<TedTitle> titles;
+  final List<TedCatalogIssue> issues;
+  final List<TedMediaIdentity> pins;
+  final String? after, error, returnStop;
+  final int? skip;
+  final int epoch;
+  final bool failedMore;
+  final TedTitle? selection;
+  final HubFocusMemory focusMemory, pinFocusMemory;
+  const _CatalogSession({
+    required this.titles,
+    required this.issues,
+    required this.pins,
+    required this.after,
+    required this.error,
+    required this.returnStop,
+    required this.skip,
+    required this.epoch,
+    required this.failedMore,
+    required this.selection,
+    required this.focusMemory,
+    required this.pinFocusMemory,
+  });
+}
+
 class TedBrowseScreenState extends State<TedBrowseScreen> {
   static final _sections = TeddySection.values.map((value) => value.id).toList();
   static final _icons = TeddySection.values.map((value) => value.icon).toList();
@@ -260,6 +288,15 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
   final _browseFocus = FocusNode(debugLabel: 'ted_browse', skipTraversal: true);
   final _focusMemory = HubFocusMemory();
   var _catalogFocusMemory = HubFocusMemory();
+  var _pinFocusMemory = HubFocusMemory();
+  final _catalogSessions = <String, _CatalogSession>{};
+  final _catalogPins = <TedMediaIdentity>[];
+  List<TedTitle> get _pinnedTitles => [
+    for (final media in _catalogPins) ?_titles.where((title) => title.media == media).firstOrNull,
+  ];
+  List<TedTitle> get _unpinnedTitles => _titles.where((title) => !_catalogPins.contains(title.media)).toList();
+  List<TedTitle> get _gridTitles => _catalogView ? [..._pinnedTitles, ..._unpinnedTitles] : _titles;
+  String _catalogStop({bool pinned = false}) => 'catalog:$_section:$_catalogEpoch${pinned ? ':pins' : ''}';
   final _sidebarFocus = FocusNode(debugLabel: 'ted_sidebar', skipTraversal: true);
   bool _sidebarHovered = false, _sidebarMenuOpen = false;
   final _navFocus = List.generate(_sections.length, (_) => FocusNode());
@@ -321,6 +358,8 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
   void didUpdateWidget(TedBrowseScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.client != widget.client || !_personalArtwork.valid || oldWidget.refreshEpoch != widget.refreshEpoch) {
+      _catalogSessions.clear();
+      _catalogPins.clear();
       _resetPersonalArtwork();
       unawaited(_load());
     }
@@ -402,6 +441,12 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
 
   Future<void> _load({bool more = false, String? returnStop}) async {
     if (more && (_busy || (_after == null && _skip == null))) return;
+    if (!more && _catalogView) {
+      _catalogSessions.remove(_section);
+      _catalogPins.clear();
+      _pinFocusMemory = HubFocusMemory();
+      _catalogEpoch++;
+    }
     final restoreFocus = InputModeTracker.currentMode == InputMode.keyboard && _browseFocus.hasFocus;
     final fromControls = _controlsKey.currentState?.hasFocus ?? false;
     final generation = ++_generation;
@@ -594,7 +639,7 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
         }
       } else if (_catalogView && _titles.isNotEmpty) {
         if (PlatformDetector.isTV()) {
-          final shelf = _hubKeys['catalog:$_section:$_catalogEpoch']?.currentState;
+          final shelf = _hubKeys[_catalogStop()]?.currentState ?? _hubKeys[_catalogStop(pinned: true)]?.currentState;
           if (shelf != null) {
             shelf.requestFocusAt(0);
             return;
@@ -617,7 +662,25 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
 
   void _select(String section) {
     if (_section == section && _details.isEmpty) return;
+    if (_catalogView && !_busy) {
+      _catalogSessions[_section] = _CatalogSession(
+        titles: _titles,
+        issues: _issues,
+        pins: List.of(_catalogPins),
+        after: _after,
+        error: _error,
+        returnStop: _sidebarReturnStop,
+        skip: _skip,
+        epoch: _catalogEpoch,
+        failedMore: _failedMore,
+        selection: _catalogSelection,
+        focusMemory: _catalogFocusMemory,
+        pinFocusMemory: _pinFocusMemory,
+      );
+    }
+    final retained = _catalogSessions[section];
     final closed = _details.toList();
+    _generation++; // Fence any response from the departing page.
     setState(() {
       _details.clear();
       _section = section;
@@ -630,7 +693,23 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
       _skip = null;
       _catalogSelection = null;
       _catalogEpoch++;
-      _catalogFocusMemory = HubFocusMemory();
+      _catalogFocusMemory = retained?.focusMemory ?? HubFocusMemory();
+      _pinFocusMemory = retained?.pinFocusMemory ?? HubFocusMemory();
+      _catalogPins
+        ..clear()
+        ..addAll(retained?.pins ?? const []);
+      if (retained != null) {
+        _titles = retained.titles;
+        _issues = retained.issues;
+        _after = retained.after;
+        _skip = retained.skip;
+        _error = retained.error;
+        _failedMore = retained.failedMore;
+        _catalogSelection = retained.selection;
+        _catalogEpoch = retained.epoch;
+        _sidebarReturnStop = retained.returnStop;
+        _busy = false;
+      }
     });
     // Detach the old pages before disposing their scopes. Settings can still
     // own focus when a destination is clicked, unlike an Enter from the rail.
@@ -639,7 +718,7 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
         page.scope.dispose();
       }
     });
-    unawaited(_load());
+    if (retained == null) unawaited(_load());
   }
 
   bool get _catalogView => _section == 'discover' || _section == 'search';
@@ -658,16 +737,19 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
     unawaited(_load());
   }
 
-  void _catalogFocused(MediaItem item) {
+  void _catalogFocused(MediaItem item, {bool pinned = false}) {
     // HubSection can report selection during a focus request/build. Commit on
     // the next frame and verify both section and shelf generation first.
-    final epoch = _catalogEpoch;
+    final epoch = _catalogEpoch, generation = _generation;
+    final section = _section;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || epoch != _catalogEpoch || !_catalogView) return;
+      if (!mounted || epoch != _catalogEpoch || generation != _generation || section != _section || !_catalogView) {
+        return;
+      }
       final index = _titles.indexWhere((t) => '${t.media.kind}/${t.media.id}' == item.id);
       if (index < 0) return;
       if (_catalogSelection?.media != _titles[index].media) _catalogSelection = _titles[index];
-      if (index >= _titles.length - 6) _moreCatalog();
+      if (!pinned && index >= _titles.length - 6) _moreCatalog();
     });
   }
 
@@ -681,18 +763,27 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
       return;
     }
     _catalogPageScheduled = true;
-    final epoch = _catalogEpoch;
+    final epoch = _catalogEpoch, generation = _generation;
+    final section = _section;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _catalogPageScheduled = false;
-      if (mounted && epoch == _catalogEpoch && PlatformDetector.isTV() && _catalogView && !_busy && _error == null) {
+      if (mounted &&
+          epoch == _catalogEpoch &&
+          generation == _generation &&
+          section == _section &&
+          PlatformDetector.isTV() &&
+          _catalogView &&
+          !_busy &&
+          _error == null) {
         unawaited(_load(more: true));
       }
     });
   }
 
-  Widget _catalogShelf() {
+  Widget _catalogShelf({bool pinned = false}) {
+    final titles = pinned ? _pinnedTitles : _unpinnedTitles;
     final epoch = _catalogEpoch;
-    final id = 'catalog:$_section:$_catalogEpoch';
+    final id = _catalogStop(pinned: pinned);
     final key = _hubKeys.putIfAbsent(id, GlobalKey<HubSectionState>.new);
     _stops.add((
       id,
@@ -708,29 +799,34 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
         key: key,
         hub: _presentation.hub(
           TedHomeRow(
-            _section == 'search' ? 'search-$_searchKind' : '${_watchlistOnly ? 'watchlist' : 'popular'}-$_discoverKind',
-            _titles,
+            pinned
+                ? 'pinned'
+                : _section == 'search'
+                ? 'search-$_searchKind'
+                : '${_watchlistOnly ? 'watchlist' : 'popular'}-$_discoverKind',
+            titles,
             false,
             const [],
           ),
+          pinned: pinned,
         ),
-        focusMemory: _catalogFocusMemory,
+        focusMemory: pinned ? _pinFocusMemory : _catalogFocusMemory,
         icon: _catalogKind == 'movie' ? Icons.movie_outlined : Icons.tv,
-        showHeader: false,
-        autoScroll: false,
+        showHeader: pinned,
+        autoScroll: _catalogPins.isNotEmpty,
         artworkBuilder: _cachedPoster,
         onFocusedItemChanged: (item) {
-          if (epoch == _catalogEpoch) _catalogFocused(item);
+          if (epoch == _catalogEpoch) _catalogFocused(item, pinned: pinned);
         },
         onNearEnd: () {
-          if (epoch == _catalogEpoch) _moreCatalog();
+          if (!pinned && epoch == _catalogEpoch) _moreCatalog();
         },
         onNavigateRight: () {
-          if (epoch == _catalogEpoch) _moreCatalog();
+          if (!pinned && epoch == _catalogEpoch) _moreCatalog();
         },
         onItemTap: (item) =>
-            unawaited(_open(_titles.firstWhere((t) => _presentation.item(t).id == item.id), origin: id)),
-        onItemLongPress: (item) => unawaited(_menu(_titles.firstWhere((t) => _presentation.item(t).id == item.id))),
+            unawaited(_open(titles.firstWhere((t) => _presentation.item(t).id == item.id), origin: id)),
+        onItemLongPress: (item) => unawaited(_menu(titles.firstWhere((t) => _presentation.item(t).id == item.id))),
         onBack: () => _focusSidebar(origin: id),
         onNavigateToSidebar: () => _focusSidebar(origin: id),
         onVerticalNavigation: (up) {
@@ -846,37 +942,51 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
     ),
   );
 
-  Widget _tvCatalogContent() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Expanded(
-        child: ValueListenableBuilder<TedTitle?>(
-          valueListenable: _catalogPreview,
-          builder: (context, selection, _) => selection == null
-              ? const SizedBox.shrink()
-              : TedHomeBanner(
-                  key: const ValueKey('catalog-banner'),
-                  client: widget.client,
-                  entries: [selection],
-                  refreshEpoch: _catalogEpoch,
-                  catalogPreview: true,
-                  enrichMetadata: false,
-                  contentHorizontalInset: _catalogContentInset,
-                  onPlay: _playBanner,
-                  onOpen: _open,
-                  onMenu: (title) => _menu(title, banner: true),
-                  onBack: _focusSidebar,
-                ),
+  Widget _tvCatalogContent() => LayoutBuilder(
+    builder: (context, constraints) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: ValueListenableBuilder<TedTitle?>(
+            valueListenable: _catalogPreview,
+            builder: (context, selection, _) => selection == null
+                ? const SizedBox.shrink()
+                : TedHomeBanner(
+                    key: const ValueKey('catalog-banner'),
+                    client: widget.client,
+                    entries: [selection],
+                    refreshEpoch: _catalogEpoch,
+                    catalogPreview: true,
+                    enrichMetadata: false,
+                    contentHorizontalInset: _catalogContentInset,
+                    onPlay: _playBanner,
+                    onOpen: _open,
+                    onMenu: (title) => _menu(title, banner: true),
+                    onBack: _focusSidebar,
+                  ),
+          ),
         ),
-      ),
-      _catalogControls(),
-      if (_busy) const LinearProgressIndicator(),
-      if (_error != null) _notice('error', _error!),
-      if (_titles.isNotEmpty) _catalogShelf(),
-      if (!_busy && _titles.isEmpty && _error == null)
-        const Padding(padding: EdgeInsets.all(24), child: Text('No results.')),
-      const SizedBox(height: 8),
-    ],
+        _catalogControls(),
+        if (_busy) const LinearProgressIndicator(),
+        if (_error != null) _notice('error', _error!),
+        if (_titles.isNotEmpty)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: constraints.maxHeight * .55),
+            child: SingleChildScrollView(
+              key: PageStorageKey('ted-catalog-rows-$_section'),
+              child: Column(
+                children: [
+                  if (_unpinnedTitles.isNotEmpty) _catalogShelf(),
+                  if (_pinnedTitles.isNotEmpty) _catalogShelf(pinned: true),
+                ],
+              ),
+            ),
+          ),
+        if (!_busy && _titles.isEmpty && _error == null)
+          const Padding(padding: EdgeInsets.all(24), child: Text('No results.')),
+        const SizedBox(height: 8),
+      ],
+    ),
   );
 
   bool hasPlaybackEpisode(TedMediaIdentity media) =>
@@ -1128,6 +1238,8 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
     final client = widget.client;
     final account = (client.auth.server, client.auth.userId);
     final section = _section;
+    final catalogEpoch = _catalogEpoch;
+    final pinnable = _catalogView && (title.media.kind == 'movie' || title.media.kind == 'series');
     bool sameAccount() => client == widget.client && account == (client.auth.server, client.auth.userId);
     final episode = title.media.kind == 'episode';
     final media = episode ? title.parent ?? TedMediaIdentity('series', title.media.id.split(':').first) : title.media;
@@ -1158,52 +1270,92 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
         autofocus: true,
         onBack: () => Navigator.pop(context),
         child: SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(title: Text(banner ? name : title.name)),
-              if (!banner && title.media.playable) ...[
-                ListTile(
-                  leading: const Icon(Icons.play_arrow),
-                  title: Text(title.ready ? 'Play / Resume' : 'Find sources'),
-                  onTap: () => Navigator.pop(context, 'play'),
-                ),
-                if (episode)
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(title: Text(banner ? name : title.name)),
+                if (!banner && title.media.playable) ...[
                   ListTile(
-                    leading: const Icon(Icons.refresh),
-                    title: const Text('Reload thumbnails'),
-                    onTap: () => Navigator.pop(context, 'thumbnails'),
+                    leading: const Icon(Icons.play_arrow),
+                    title: Text(title.ready ? 'Play / Resume' : 'Find sources'),
+                    onTap: () => Navigator.pop(context, 'play'),
                   ),
-                ListTile(
-                  leading: Icon(title.played ? Icons.remove_done : Icons.done),
-                  title: Text(title.played ? 'Mark unwatched' : 'Mark watched'),
-                  onTap: () => Navigator.pop(context, 'watch'),
-                ),
+                  if (episode)
+                    ListTile(
+                      leading: const Icon(Icons.refresh),
+                      title: const Text('Reload thumbnails'),
+                      onTap: () => Navigator.pop(context, 'thumbnails'),
+                    ),
+                  ListTile(
+                    leading: Icon(title.played ? Icons.remove_done : Icons.done),
+                    title: Text(title.played ? 'Mark unwatched' : 'Mark watched'),
+                    onTap: () => Navigator.pop(context, 'watch'),
+                  ),
+                ],
+                if (!banner && !title.media.playable)
+                  ListTile(
+                    leading: const Icon(Icons.info_outline),
+                    title: const Text('Details'),
+                    onTap: () => Navigator.pop(context, 'details'),
+                  ),
+                if (pinnable)
+                  ListTile(
+                    leading: Icon(_catalogPins.contains(title.media) ? Icons.push_pin : Icons.push_pin_outlined),
+                    title: Text(_catalogPins.contains(title.media) ? 'Unpin' : 'Pin'),
+                    onTap: () => Navigator.pop(context, 'pin'),
+                  ),
+                if (personal != null) ...[
+                  ListTile(
+                    leading: Icon(personal.watchlist ? Icons.bookmark : Icons.bookmark_border),
+                    title: Text(personal.watchlist ? 'Remove from Watch List' : 'Add to Watch List'),
+                    onTap: () => Navigator.pop(context, 'watchlist'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.rate_review_outlined),
+                    title: Text(episode ? 'Rate series' : 'Rate'),
+                    onTap: () => Navigator.pop(context, 'rating'),
+                  ),
+                ],
               ],
-              if (!banner && !title.media.playable)
-                ListTile(
-                  leading: const Icon(Icons.info_outline),
-                  title: const Text('Details'),
-                  onTap: () => Navigator.pop(context, 'details'),
-                ),
-              if (personal != null) ...[
-                ListTile(
-                  leading: Icon(personal.watchlist ? Icons.bookmark : Icons.bookmark_border),
-                  title: Text(personal.watchlist ? 'Remove from Watch List' : 'Add to Watch List'),
-                  onTap: () => Navigator.pop(context, 'watchlist'),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.rate_review_outlined),
-                  title: Text(episode ? 'Rate series' : 'Rate'),
-                  onTap: () => Navigator.pop(context, 'rating'),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),
     );
     if (!mounted || !sameAccount() || action == null) return;
+    if (action == 'pin') {
+      if (!pinnable || _section != section || _catalogEpoch != catalogEpoch) return;
+      final pinned = !_catalogPins.contains(title.media);
+      setState(() {
+        if (pinned) {
+          _catalogPins.add(title.media);
+        } else {
+          _catalogPins.remove(title.media);
+        }
+        _catalogSelection = title;
+      });
+      final stop = _catalogStop(pinned: pinned);
+      _sidebarReturnStop = PlatformDetector.isTV() ? stop : 'grid:$_section';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _section != section ||
+            _catalogEpoch != catalogEpoch ||
+            _details.isNotEmpty ||
+            InputModeTracker.currentMode != InputMode.keyboard) {
+          return;
+        }
+        if (PlatformDetector.isTV()) {
+          final titles = pinned ? _pinnedTitles : _unpinnedTitles;
+          final index = titles.indexWhere((item) => item.media == title.media);
+          if (index >= 0) _hubKeys[stop]?.currentState?.requestFocusAt(index);
+        } else {
+          _laneKeys['grid:$_section']?.currentState?.requestFocus();
+        }
+      });
+      if (_unpinnedTitles.isEmpty) _moreCatalog();
+      return;
+    }
     if (action == 'details') {
       await _open(title);
       return;
@@ -1663,16 +1815,20 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
                                 spacing: 16,
                                 runSpacing: 24 * ContentLayoutConstants.rowGapScale,
                                 children: [
-                                  for (final title in _titles)
+                                  for (final title in _gridTitles)
                                     SizedBox(
                                       width: gridCardWidth,
                                       child: FocusableWrapper(
                                         key: ValueKey(title.media),
                                         onSelect: () => unawaited(_open(title, origin: 'grid:$_section')),
+                                        enableLongPress: true,
                                         onLongPress: () => unawaited(_menu(title)),
                                         onBack: () => _focusSidebar(origin: 'grid:$_section'),
                                         child: MediaCard(
-                                          item: _presentation.item(title),
+                                          item: _presentation.item(
+                                            title,
+                                            pinned: _catalogView && _catalogPins.contains(title.media),
+                                          ),
                                           width: gridCardWidth,
                                           // Match HubSection: height is artwork only;
                                           // MediaCard adds its padding and captions.

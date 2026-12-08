@@ -115,13 +115,7 @@ class TedSourcePicker extends StatefulWidget {
 
 class _TedSourcePickerState extends State<TedSourcePicker> {
   late TedSourcePage _page = widget.page;
-  late String _addon = widget.includeMapped
-      ? ''
-      : _page.choices.any((c) => c.favorite)
-      ? 'favorites'
-      : _page.choices.any((c) => c.recentRank > 0)
-      ? 'recent'
-      : '';
+  String _addon = '';
   final _addonNames = <String, String>{};
   final _region = GlobalKey<TedFocusRegionState>();
   final _filterFocus = FocusNode();

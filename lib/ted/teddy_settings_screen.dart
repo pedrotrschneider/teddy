@@ -28,6 +28,7 @@ import '../widgets/setting_tile.dart';
 import 'ted_downloads.dart';
 import 'teddy_settings_actions.dart';
 import 'teddy_logs.dart';
+import 'teddy_display_borders.dart';
 
 String _androidPlayerLabel(bool exo) => '${exo ? "ExoPlayer" : "MPV (default)"}. Applies to the next video.';
 
@@ -291,6 +292,12 @@ class TeddySettingsScreenState extends State<TeddySettingsScreen> {
           const SettingsSectionHeader('Appearance'),
           SettingsGroup(
             children: [
+              SettingNavigationTile(
+                icon: Icons.crop_free,
+                title: 'Display borders',
+                subtitle: 'Adjust the visible screen area, including playback.',
+                onTap: () => showTeddyDisplayBorders(context),
+              ),
               SettingSelectionTile<int>(
                 pref: prefs.SettingsService.teddyUiScalePercent,
                 icon: Icons.zoom_out_map,

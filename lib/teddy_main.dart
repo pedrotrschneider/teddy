@@ -50,6 +50,7 @@ import 'ted/ted_app_shutdown.dart';
 import 'ted/ted_focus_recovery.dart';
 import 'ted/ted_episode_navigation.dart';
 import 'ted/teddy_ui_scale.dart';
+import 'ted/teddy_display_borders.dart';
 import 'ted/teddy_update_cleanup.dart';
 
 void main() {
@@ -221,8 +222,8 @@ class _TeddyAppState extends State<TeddyApp> {
         child: MaterialApp(
           title: 'Teddy',
           navigatorObservers: [_focusRoutes, _backKeys],
-          builder: (context, child) => TeddyUiScale(
-            child: TedFocusRecovery(routes: _focusRoutes, child: child!),
+          builder: (context, child) => TeddyDisplayBorders(
+            child: TeddyUiScale(child: TedFocusRecovery(routes: _focusRoutes, child: child!)),
           ),
           theme: monoTheme(dark: false),
           darkTheme: monoTheme(dark: true, oled: mode == prefs.ThemeMode.oled),

@@ -18,6 +18,7 @@ extension _PlexVideoControlsNavigationMethods on _PlexVideoControlsState {
         metadata: widget.metadata,
         onNext: _abandoningBurst(widget.onNext),
         onPrevious: _abandoningBurst(widget.onPrevious),
+        onScene: _abandoningBurst(widget.onScene),
         onPlayPause: () => unawaited(_playOrPause()),
         chapters: _chapters,
         chaptersLoaded: _chaptersLoaded,

@@ -341,6 +341,11 @@ class HubSectionState extends State<HubSection> with MountedSetStateMixin, Skele
   KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
     final key = event.logicalKey;
 
+    if (SelectKeyUpSuppressor.consumeIfSuppressed(event)) {
+      if (event is KeyUpEvent) _selectLongPress.reset();
+      return KeyEventResult.handled;
+    }
+
     final selectResult = _selectLongPress.handleKeyEvent(
       event,
       isOwnerActive: () => mounted,

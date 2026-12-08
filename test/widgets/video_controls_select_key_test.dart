@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import 'package:plezy/database/app_database.dart';
 import 'package:plezy/focus/input_mode_tracker.dart';
@@ -159,6 +160,7 @@ void main() {
     TargetPlatform platform = TargetPlatform.windows,
     bool canControl = true,
     bool playbackPromptOpen = false,
+    VoidCallback? onScene,
   }) async {
     await tester.pumpWidget(shell(const SizedBox.expand(), platform: platform));
     await tester.pump();
@@ -178,6 +180,7 @@ void main() {
           canNavigateMediaItems: false,
           canControl: canControl,
           playbackPromptOpen: playbackPromptOpen,
+          onScene: onScene,
           onPlayPauseRequested: (_) async => toggles++,
         ),
       ),
@@ -193,6 +196,26 @@ void main() {
   }
 
   String? focusLabel() => FocusManager.instance.primaryFocus?.debugLabel;
+
+  testWidgets('scene action follows Next and accepts the remote without toggling playback', (tester) async {
+    var scenes = 0;
+    await pumpPlayer(tester, onScene: () => scenes++);
+    chrome.show(restartAutoHide: false);
+    await tester.pumpAndSettle();
+    final controls = tester.state<DesktopVideoControlsState>(find.byType(DesktopVideoControls));
+    controls.requestSceneFocus();
+    await tester.pump();
+    expect(focusLabel(), 'OnScreen');
+    expect(
+      tester.getCenter(find.byIcon(Symbols.person_search_rounded)).dx,
+      greaterThan(tester.getCenter(find.byIcon(Symbols.skip_next_rounded)).dx),
+    );
+    await press(tester, LogicalKeyboardKey.select);
+    expect(scenes, 1);
+    expect(toggles, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    chrome.cancelAutoHide();
+  });
 
   InputMode currentMode(WidgetTester tester) =>
       InputModeTracker.of(tester.element(find.byType(PlexVideoControls)), listen: false);

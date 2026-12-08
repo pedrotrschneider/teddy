@@ -12,7 +12,7 @@ class TedPresentation {
   const TedPresentation(this.client);
   static const capabilities = ServerCapabilities(videoTranscoding: false, richHubs: true);
   String get scope => 'ted/${Uri.encodeComponent(client.auth.server.toString())}/user/${client.auth.userId}';
-  MediaItem item(TedTitle title) => MediaItem.ted(
+  MediaItem item(TedTitle title, {bool pinned = false}) => MediaItem.ted(
     id: '${title.media.kind}/${title.media.id}',
     serverId: scope,
     serverName: 'TED',
@@ -40,6 +40,8 @@ class TedPresentation {
     viewedLeafCount: title.watchedEpisodeCount,
     rating: title.rating,
     raw: {
+      // Page-session presentation only; never added to the title's stored DTO.
+      'browse_pinned': pinned,
       'watchlist': title.watchlist,
       'user_rating': title.userRating,
       'imdb_rating': title.rating,
@@ -48,11 +50,11 @@ class TedPresentation {
     },
     genres: title.genres,
   );
-  MediaHub hub(TedHomeRow row) => MediaHub(
+  MediaHub hub(TedHomeRow row, {bool pinned = false}) => MediaHub(
     id: row.id,
     title: rowName(row.id),
     type: 'mixed',
-    items: row.titles.map(item).toList(),
+    items: row.titles.map((title) => item(title, pinned: pinned)).toList(),
     serverId: scope,
   );
   static String rowName(String id) => id.startsWith('rating-')
@@ -69,6 +71,7 @@ class TedPresentation {
           'series' => 'Series',
           'mapped' => 'Mapped items',
           'search' => 'Search',
+          'pinned' => 'Pinned',
           'downloads' => 'Downloads',
           _ => 'Home',
         };

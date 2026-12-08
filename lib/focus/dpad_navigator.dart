@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show ShortcutActivator;
 
 extension KeyEventActionable on KeyEvent {
   bool get isActionable => this is KeyDownEvent || this is KeyRepeatEvent;
@@ -160,6 +161,21 @@ class SelectKeyUpSuppressor {
   static void suppressSelectUntilKeyUp() => _instance.suppress();
   static void clearSuppression() => _instance.clearSuppression();
   static bool consumeIfSuppressed(KeyEvent event) => _instance.consumeIfSuppressed(event);
+}
+
+/// A menu opened by holding Select owns the rest of that physical press.
+/// Match before activation shortcuts so repeats cannot choose its first item.
+class SuppressedSelectKeyActivator extends ShortcutActivator {
+  const SuppressedSelectKeyActivator();
+
+  @override
+  Iterable<LogicalKeyboardKey> get triggers => _selectKeys;
+
+  @override
+  bool accepts(KeyEvent event, HardwareKeyboard state) => SelectKeyUpSuppressor.consumeIfSuppressed(event);
+
+  @override
+  String debugDescribeKeys() => 'held Select after opening a menu';
 }
 
 /// Global helper to suppress the next BACK key-up event.

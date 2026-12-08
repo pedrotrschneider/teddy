@@ -371,6 +371,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
     await tester.pump(const Duration(milliseconds: 550));
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(
+        find.text('Remove from Watch List'),
+        findsOneWidget,
+        reason: 'Continuing to hold Select must leave its context menu open',
+      );
+      expect(client.detailReads, detailReads);
+    }
     await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
     expect(find.text('Remove from Watch List'), findsOneWidget);

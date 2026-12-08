@@ -27,6 +27,10 @@ class TedPersonDetail extends StatefulWidget {
   final double horizontalInset;
   final VoidCallback onClose, onSidebar, onHeader;
   final ValueChanged<TedTitle> onOpen;
+
+  /// Player previews retain poster focus but cannot navigate into titles or
+  /// open another biography layer. The enclosing player owns the Back action.
+  final bool allowNavigation;
   const TedPersonDetail({
     super.key,
     required this.client,
@@ -38,6 +42,7 @@ class TedPersonDetail extends StatefulWidget {
     required this.onSidebar,
     required this.onHeader,
     required this.onOpen,
+    this.allowNavigation = true,
   });
   @override
   State<TedPersonDetail> createState() => TedPersonDetailState();
@@ -275,7 +280,7 @@ class TedPersonDetailState extends State<TedPersonDetail> {
   }
 
   Future<void> _open(TedFilmographyEntry entry) async {
-    if (_opening) return;
+    if (!widget.allowNavigation || _opening) return;
     if (entry.media == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -523,7 +528,7 @@ class TedPersonDetailState extends State<TedPersonDetail> {
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
-                  if (truncated) ...[
+                  if (truncated && widget.allowNavigation) ...[
                     const SizedBox(height: 8),
                     OutlinedButton(focusNode: _readMore, onPressed: _biography, child: const Text('Read more')),
                   ],
@@ -626,7 +631,8 @@ class TedPersonDetailState extends State<TedPersonDetail> {
                   child: Row(
                     children: [
                       Expanded(child: Text(_error!, style: Theme.of(context).textTheme.bodySmall)),
-                      TextButton(onPressed: _busy ? null : reload, child: const Text('Retry')),
+                      if (widget.allowNavigation)
+                        TextButton(onPressed: _busy ? null : reload, child: const Text('Retry')),
                     ],
                   ),
                 ),

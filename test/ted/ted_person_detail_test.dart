@@ -45,6 +45,7 @@ TedFilmographyEntry credit(
 
 class PersonFixture extends MovieFixture {
   int peopleReads = 0;
+  int titleReads = 0;
   final creditPages = <String?>[];
   bool failPage = false, loopPage = false, noViewed = false;
   String overview = 'A detailed biography.';
@@ -53,7 +54,11 @@ class PersonFixture extends MovieFixture {
   Completer<TedTitle>? heldAppearance;
   List<TedFilmographyEntry>? customCredits;
   @override
-  Future<TedTitle> title(TedMediaIdentity media) => heldAppearance?.future ?? super.title(media);
+  Future<TedTitle> title(TedMediaIdentity media) {
+    titleReads++;
+    return heldAppearance?.future ?? super.title(media);
+  }
+
   PersonFixture() {
     credits = [
       {'Id': firstSource, 'Name': 'Actor', 'Type': 'Actor', 'Role': 'Bruce Wayne'},
@@ -123,6 +128,8 @@ void main() {
     PersonFixture client, {
     bool tv = false,
     bool shell = false,
+    bool preview = false,
+    ValueChanged<TedTitle>? onOpen,
     Size size = const Size(1292, 950),
   }) async {
     (await TvDetectionService.getInstance()).setForceTv(tv);
@@ -151,7 +158,8 @@ void main() {
                     onClose: () {},
                     onSidebar: () {},
                     onHeader: () {},
-                    onOpen: (_) {},
+                    onOpen: onOpen ?? (_) {},
+                    allowNavigation: !preview,
                   ),
           ),
         ),
@@ -160,6 +168,25 @@ void main() {
     await tester.pump();
     await tester.pump();
   }
+
+  testWidgets('player person preview keeps poster focus without opening another title or biography layer', (
+    tester,
+  ) async {
+    final client = PersonFixture()..overview = List.filled(100, 'A detailed biography.').join(' ');
+    var opened = false;
+    await mount(tester, client, preview: true, onOpen: (_) => opened = true);
+    await tester.pumpAndSettle();
+    expect(find.text('Read more'), findsNothing);
+    await tester.tap(find.text('Started movie'));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(opened, isFalse);
+    expect(client.titleReads, 0);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(MediaCard), findsWidgets);
+    expect(FocusManager.instance.primaryFocus?.hasFocus, isTrue);
+  });
 
   testWidgets('person filmography matches standard media poster sizing beneath its desktop/TV banner', (tester) async {
     for (final tv in [false, true]) {

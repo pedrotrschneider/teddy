@@ -190,6 +190,7 @@ class TedFocusRegionState extends State<TedFocusRegion> {
       policy: widget.textInputNode == null ? WidgetOrderTraversalPolicy() : OrderedTraversalPolicy(),
       child: Shortcuts(
         shortcuts: const {
+          SuppressedSelectKeyActivator(): DoNothingAndStopPropagationIntent(),
           SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
           SingleActivator(LogicalKeyboardKey.gameButtonA): ActivateIntent(),
         },

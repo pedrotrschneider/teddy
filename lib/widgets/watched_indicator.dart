@@ -114,6 +114,8 @@ class WatchedIndicator extends StatelessWidget {
 
   Widget _build(BuildContext context, double scale) {
     final metrics = _IndicatorMetrics(size, scale);
+    final pinned = item.backend == MediaBackend.ted && item.raw?['browse_pinned'] == true;
+    final saved = item.backend == MediaBackend.ted && item.raw?['watchlist'] == true;
     final bool showCount = showUnwatchedCount ?? SettingsService.instance.read(SettingsService.showUnwatchedCount);
     final bool showWatched = SettingsService.instance.read(SettingsService.showWatchedIndicators);
     final hasActiveProgress = item.hasActiveProgress;
@@ -126,18 +128,35 @@ class WatchedIndicator extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) => Stack(
         children: [
-          if (item.backend == MediaBackend.ted && item.raw?['watchlist'] == true)
+          if (pinned || saved)
             Positioned(
               top: metrics.checkInset,
               left: metrics.checkInset,
-              child: Tooltip(
-                message: 'In your Watch List',
-                child: Container(
-                  width: metrics.badgeSize,
-                  height: metrics.badgeSize,
-                  decoration: const BoxDecoration(color: Color(0xFF16834C), shape: BoxShape.circle),
-                  child: Icon(Icons.bookmark_border, color: Colors.white, size: metrics.checkIconSize),
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (pinned)
+                    Tooltip(
+                      message: 'Pinned',
+                      child: Container(
+                        width: metrics.badgeSize,
+                        height: metrics.badgeSize,
+                        decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                        child: Icon(Icons.push_pin, color: Colors.black, size: metrics.checkIconSize),
+                      ),
+                    ),
+                  if (pinned && saved) SizedBox(height: metrics.gap),
+                  if (saved)
+                    Tooltip(
+                      message: 'In your Watch List',
+                      child: Container(
+                        width: metrics.badgeSize,
+                        height: metrics.badgeSize,
+                        decoration: const BoxDecoration(color: Color(0xFF16834C), shape: BoxShape.circle),
+                        child: Icon(Icons.bookmark_border, color: Colors.white, size: metrics.checkIconSize),
+                      ),
+                    ),
+                ],
               ),
             ),
           if (item.backend == MediaBackend.ted && item.raw?['user_rating'] is int)

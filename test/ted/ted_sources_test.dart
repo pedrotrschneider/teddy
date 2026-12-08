@@ -42,6 +42,32 @@ Map<String, dynamic> session() => {
   ],
 };
 void main() {
+  testWidgets('All is initially selected with favorites, recents and other add-ons visible', (tester) async {
+    final page = TedSourcePage.fromJson({
+      ...sourcePage(),
+      'issues': [],
+      'sources': [
+        {'id': sourceId, 'addon': 'First add-on', 'name': 'Favorite release', 'description': '', 'favorite': true},
+        {'id': sessionId, 'addon': 'First add-on', 'name': 'Recent release', 'description': '', 'recent_rank': 1},
+        {
+          'id': '33333333-3333-4333-8333-333333333333',
+          'addon': 'Second add-on',
+          'name': 'Other release',
+          'description': '',
+        },
+      ],
+    }, media);
+    await tester.pumpWidget(MaterialApp(home: TedSourcePicker(page: page)));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<DropdownButtonFormField<String>>(find.byKey(const ValueKey('source-addon-filter'))).initialValue,
+      '',
+    );
+    for (final id in [sourceId, sessionId, '33333333-3333-4333-8333-333333333333']) {
+      expect(find.byKey(ValueKey('source-$id')), findsOneWidget);
+    }
+  });
+
   testWidgets('Reload replaces handles and tolerates a provider disappearing from the selected filter', (tester) async {
     final old = TedSourcePage.fromJson({...sourcePage(), 'issues': []}, media);
     await tester.pumpWidget(
@@ -232,7 +258,7 @@ void main() {
       expect(() => TedSourcePage.fromJson({...value, ...patch}, media), throwsA(isA<TedFailure>()));
     }
   });
-  testWidgets('shared favorites default first; All groups without duplication and stars work with the keyboard', (
+  testWidgets('All defaults to grouped favorites, recents and other sources; stars work with the keyboard', (
     tester,
   ) async {
     final now = DateTime.utc(2026, 10, 10);
@@ -297,7 +323,8 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     expect(find.text('Favorite release'), findsOneWidget);
-    expect(find.text('Recent release'), findsNothing);
+    expect(find.text('Recent release'), findsOneWidget);
+    expect(find.text('Other release'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('source-addon-filter')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('All').last);
@@ -424,6 +451,10 @@ void main() {
       ),
     );
     await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('source-addon-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Favorites').last);
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pumpAndSettle();

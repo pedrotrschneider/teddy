@@ -31,7 +31,12 @@ const teddySettings = <Pref<Object?>>[
 Future<void> resetTeddySettings(SettingsService settings) async {
   // Include saved portable choices from earlier UI versions and imports too,
   // including the marker patterns Plezy's historical reset deliberately kept.
-  final values = {...SettingsService.portablePrefs, ...teddySettings, SettingsService.teddyDownloadChunkMiB}.toList();
+  final values = {
+    ...SettingsService.portablePrefs,
+    ...teddySettings,
+    SettingsService.teddyDownloadChunkMiB,
+    SettingsService.teddyDisplayBorderPermille,
+  }.toList();
   final before = {for (final pref in values) pref: settings.read(pref)};
   try {
     for (final pref in values) {

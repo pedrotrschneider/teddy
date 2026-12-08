@@ -45,6 +45,7 @@ class DesktopVideoControls extends StatefulWidget {
   final MediaItem metadata;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
+  final VoidCallback? onScene;
   final VoidCallback onPlayPause;
   final List<MediaChapter> chapters;
   final bool chaptersLoaded;
@@ -126,6 +127,7 @@ class DesktopVideoControls extends StatefulWidget {
     required this.metadata,
     this.onNext,
     this.onPrevious,
+    this.onScene,
     required this.onPlayPause,
     required this.chapters,
     required this.chaptersLoaded,
@@ -185,6 +187,7 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
   late final FocusNode _skipForwardFocusNode;
   late final FocusNode _nextChapterFocusNode;
   late final FocusNode _nextItemFocusNode;
+  late final FocusNode _sceneFocusNode;
   late final FocusNode _goToLiveFocusNode;
   late final FocusNode _timelineFocusNode;
 
@@ -223,6 +226,7 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
     _skipForwardFocusNode = FocusNode(debugLabel: 'SkipForward');
     _nextChapterFocusNode = FocusNode(debugLabel: 'NextChapter');
     _nextItemFocusNode = FocusNode(debugLabel: 'NextItem');
+    _sceneFocusNode = FocusNode(debugLabel: 'OnScreen');
     _goToLiveFocusNode = FocusNode(debugLabel: 'GoToLive');
     _timelineFocusNode = FocusNode(debugLabel: 'Timeline');
     _volumeFocusNode = FocusNode(debugLabel: 'Volume');
@@ -238,6 +242,7 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
       _skipForwardFocusNode,
       _nextChapterFocusNode,
       _nextItemFocusNode,
+      _sceneFocusNode,
       _goToLiveFocusNode,
     ];
     _bindChapterLabelStreams();
@@ -321,6 +326,7 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
     _skipForwardFocusNode.dispose();
     _nextChapterFocusNode.dispose();
     _nextItemFocusNode.dispose();
+    _sceneFocusNode.dispose();
     _goToLiveFocusNode.dispose();
     _timelineFocusNode.dispose();
     _volumeFocusNode.dispose();
@@ -362,6 +368,10 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
 
   void requestPlayPauseFocus() {
     _playPauseFocusNode.requestFocus();
+  }
+
+  void requestSceneFocus() {
+    if (_sceneFocusNode.context != null && _sceneFocusNode.canRequestFocus) _sceneFocusNode.requestFocus();
   }
 
   /// Hide content strip (called by parent when controls hide)
@@ -546,7 +556,7 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
   KeyEventResult _handleVolumeKeyEvent(FocusNode _, KeyEvent event) {
     return _handleDirectionalNavigation(
       event,
-      leftTarget: _nextItemFocusNode,
+      leftTarget: widget.onScene == null ? _nextItemFocusNode : _sceneFocusNode,
       rightTarget: _trackControlFocusNodes.isNotEmpty ? _trackControlFocusNodes.first : null,
     );
   }
@@ -867,7 +877,7 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
       if (_isLive && widget.captureBuffer != null && !widget.isAtLiveEdge && widget.onJumpToLive != null) ...[
         _buildFocusableButton(
           focusNode: _goToLiveFocusNode,
-          index: 7,
+          index: 8,
           icon: Symbols.stream_rounded,
           onPressed: _canControl ? widget.onJumpToLive : null,
           semanticLabel: t.liveTv.goToLive,
@@ -907,6 +917,14 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
             semanticLabel: t.videoControls.nextButton,
           ),
         ),
+        if (widget.onScene != null)
+          _buildFocusableButton(
+            focusNode: _sceneFocusNode,
+            index: 7,
+            icon: Symbols.person_search_rounded,
+            onPressed: canInteract ? widget.onScene : null,
+            semanticLabel: "Who's on screen?",
+          ),
       ],
     ];
     final auxiliaries = <Widget>[

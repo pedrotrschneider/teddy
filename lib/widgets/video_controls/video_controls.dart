@@ -537,6 +537,7 @@ class PlexVideoControls extends StatefulWidget {
   final VoidCallback? onNext;
   final ValueChanged<MediaItem>? onQueueItemSelected;
   final VoidCallback? onPrevious;
+  final VoidCallback? onScene;
   final List<MediaVersion> availableVersions;
   final int selectedMediaIndex;
   final TranscodeQualityPreset selectedQualityPreset;
@@ -697,6 +698,7 @@ class PlexVideoControls extends StatefulWidget {
     this.onNext,
     this.onQueueItemSelected,
     this.onPrevious,
+    this.onScene,
     this.availableVersions = const [],
     this.selectedMediaIndex = 0,
     this.selectedQualityPreset = TranscodeQualityPreset.original,
@@ -1359,6 +1361,7 @@ class _PlexVideoControlsState extends State<PlexVideoControls>
                                                       onSeekRequested: widget.onSeekRequested,
                                                       onSeekCompleted: widget.onSeekCompleted,
                                                       onPlayPause: () => unawaited(_playOrPause()),
+                                                      onScene: _abandoningBurst(widget.onScene),
                                                       onCancelAutoHide: widget.chromeController.cancelAutoHide,
                                                       onStartAutoHide: _startHideTimer,
                                                       onBack: widget.onBack,
