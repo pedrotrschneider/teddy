@@ -5,11 +5,83 @@ import 'package:http/testing.dart';
 import 'package:plezy/database/app_database.dart';
 import 'package:plezy/ted/ted_auth.dart';
 import 'package:plezy/ted/ted_client.dart';
+import 'package:plezy/ted/ted_models.dart';
 import 'package:plezy/ted/ted_source_cache.dart';
 import 'ted_auth_test.dart' show MemoryStore, pair, response;
 import 'ted_sources_test.dart' show sourcePage, media, sourceId;
 
+Map<String, dynamic> favoritePage(TedMediaIdentity target, int handle, {bool grouped = true, bool favorite = false}) {
+  final id = '00000000-0000-4000-8000-${handle.toString().padLeft(12, '0')}';
+  return {
+    ...sourcePage(),
+    'media': target.toJson(),
+    'issues': [],
+    'auto_select': id,
+    'sources': [
+      {
+        'id': id,
+        'addon': 'SELection',
+        'name': '1080p',
+        'description': 'AIOStreams fixture',
+        'favorite_key': 'b' * 64,
+        'binge_key': grouped ? 'c' * 64 : '',
+        'favorite': favorite,
+      },
+    ],
+  };
+}
+
 void main() {
+  test('Favorite cache changes stay within a series across episodes and profile contexts', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final cache = TedSourceCache(db);
+    const targets = [
+      TedMediaIdentity('episode', 'tt0903747:1:1'),
+      TedMediaIdentity('episode', 'tt0903747:1:2'),
+      TedMediaIdentity('episode', 'tt0944947:1:1'),
+      TedMediaIdentity('movie', 'tt0133093'),
+    ];
+    for (var i = 0; i < targets.length; i++) {
+      await cache.write('profile', targets[i], favoritePage(targets[i], i + 1));
+    }
+    await cache.write('other-profile', targets.first, favoritePage(targets.first, 1));
+    final id = (favoritePage(targets.first, 1)['sources'] as List).single['id'] as String;
+    await cache.favorite('profile', id, 'b' * 64, true);
+    for (var i = 0; i < targets.length; i++) {
+      final data = await cache.read('profile', targets[i]);
+      expect((data!['sources'] as List).single['favorite'], i < 2);
+      if (i >= 2) await cache.write('profile', targets[i], favoritePage(targets[i], i + 1, favorite: true));
+    }
+    expect(((await cache.read('other-profile', targets.first))!['sources'] as List).single['favorite'], isFalse);
+    await cache.favorite('profile', id, 'b' * 64, false);
+    for (var i = 0; i < targets.length; i++) {
+      expect(((await cache.read('profile', targets[i]))!['sources'] as List).single['favorite'], i >= 2);
+    }
+  });
+
+  test('Without a binge group a Favorite cache change stays within the exact episode', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final cache = TedSourceCache(db);
+    const next = TedMediaIdentity('episode', 'tt1234567:1:3');
+    final original = favoritePage(media, 1, grouped: false);
+    await cache.write('profile', media, original);
+    await cache.write('profile', next, favoritePage(next, 2, grouped: false));
+    await cache.favorite('profile', (original['sources'] as List).single['id'] as String, 'b' * 64, true);
+    expect(((await cache.read('profile', media))!['sources'] as List).single['favorite'], isTrue);
+    expect(((await cache.read('profile', next))!['sources'] as List).single['favorite'], isFalse);
+  });
+
+  test('An uncached source handle cannot change cached titles through a shared Favorite key', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final cache = TedSourceCache(db);
+    await cache.write('profile', media, favoritePage(media, 1));
+    await cache.favorite('profile', '99999999-9999-4999-8999-999999999999', 'b' * 64, true);
+    expect(((await cache.read('profile', media))!['sources'] as List).single['favorite'], isFalse);
+  });
+
   test('v29 upgrade preserves owned downloads and pending reports', () async {
     final dir = await Directory.systemTemp.createTemp('ted-source-cache-upgrade');
     addTearDown(() => dir.delete(recursive: true));

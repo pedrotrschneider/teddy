@@ -775,12 +775,13 @@ class TedClient {
 
   Future<String> setSourceFavorite(String id, bool favorite) async {
     if (!tedUuid(id)) throw const TedFailure('invalid_response');
+    final scope = _sourceScope;
     final result = await auth.json('PUT', '/api/client/v1/playback/sources/$id/favorite', body: {'favorite': favorite});
     final key = result['favorite_key'];
     if (result['favorite'] != favorite || key is! String || key.isEmpty || !tedSourceKey(key)) {
       throw const TedFailure('invalid_response');
     }
-    await sourceCache?.favorite(_sourceScope, key, favorite);
+    if (_sourceScope == scope) await sourceCache?.favorite(scope, id, key, favorite);
     return key;
   }
 

@@ -49,16 +49,38 @@ class TedSourceCache {
     ]);
   }
 
-  Future<void> favorite(String scope, String key, bool value) async {
+  Future<void> favorite(String scope, String sourceId, String key, bool value) async {
     await db.transaction(() async {
       final rows = await db
           .customSelect('SELECT media,value FROM ted_source_cache WHERE scope=?', variables: [Variable(scope)])
           .get();
-      for (final row in rows) {
-        final data = jsonDecode(row.read<String>('value')) as Map<String, dynamic>;
+      final pages = rows
+          .map(
+            (row) => (
+              media: TedMediaIdentity.fromJson(jsonDecode(row.read<String>('media')) as Map<String, dynamic>),
+              mediaKey: row.read<String>('media'),
+              data: jsonDecode(row.read<String>('value')) as Map<String, dynamic>,
+            ),
+          )
+          .toList();
+      String? preferenceScope;
+      for (final page in pages) {
+        for (final source in page.data['sources'] as List) {
+          if (source['id'] != sourceId || source['favorite_key'] != key) continue;
+          final candidate = _favoriteScope(page.media, source as Map<String, dynamic>);
+          if (preferenceScope != null && preferenceScope != candidate) throw const TedFailure('invalid_response');
+          preferenceScope = candidate;
+        }
+      }
+      // An uncached handle supplies no media scope. Never guess from a key
+      // shared by other titles; the visible picker still applies its response.
+      if (preferenceScope == null) return;
+      for (final page in pages) {
+        final data = page.data;
         var changed = false;
         for (final source in data['sources'] as List) {
-          if (source['favorite_key'] == key) {
+          if (source['favorite_key'] == key &&
+              _favoriteScope(page.media, source as Map<String, dynamic>) == preferenceScope) {
             source['favorite'] = value;
             changed = true;
           }
@@ -72,10 +94,17 @@ class TedSourceCache {
           await db.customStatement('UPDATE ted_source_cache SET value=? WHERE scope=? AND media=?', [
             jsonEncode(data),
             scope,
-            row.read<String>('media'),
+            page.mediaKey,
           ]);
         }
       }
     });
+  }
+
+  static String _favoriteScope(TedMediaIdentity media, Map<String, dynamic> source) {
+    if (media.kind == 'episode' && (source['binge_key'] as String? ?? '').isNotEmpty) {
+      return 'series:${media.id.split(':').first}';
+    }
+    return '${media.kind}:${media.id}';
   }
 }
