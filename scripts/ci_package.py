@@ -7,6 +7,8 @@ import subprocess
 import tarfile
 from pathlib import Path
 
+from ci_build import run_android_build
+
 platform = os.environ['TARGET_PLATFORM']
 arch = os.environ['TARGET_ARCH']
 version = os.environ['RELEASE_VERSION']
@@ -30,7 +32,10 @@ if platform == 'linux':
 if platform == 'android':
     # One APK covers phones and TV: the manifest declares Leanback optional.
     args += ['--target-platform', 'android-arm,android-arm64,android-x64']
-subprocess.run(args, check=True)
+if platform == 'android':
+    run_android_build(args)
+else:
+    subprocess.run(args, check=True)
 def stamp_bundle(bundle):
     # The updater must never replace a general-purpose folder containing user files.
     entries = sorted({p.name for p in bundle.iterdir()} | {'teddy-release.json'})

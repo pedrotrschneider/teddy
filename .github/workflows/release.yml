@@ -33,6 +33,7 @@ jobs:
       - run: |
           python3 -m unittest discover -s scripts -p test_release_version.py
           python3 -m unittest discover -s scripts -p test_publish_release.py
+          python3 -m unittest discover -s scripts -p test_ci_build.py
       - id: version
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -106,6 +107,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          # Reuse downloaded dependencies instead of fetching them on every
+          # clean runner, where Maven Central can throttle the shared egress.
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/gradle/wrapper/gradle-wrapper.properties
+            android/gradle.properties
+            pubspec.lock
+            .github/workflows/release.yml
       - uses: android-actions/setup-android@v3
         if: matrix.platform == 'android'
         with:
