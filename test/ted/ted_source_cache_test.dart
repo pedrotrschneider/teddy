@@ -7,6 +7,7 @@ import 'package:plezy/ted/ted_auth.dart';
 import 'package:plezy/ted/ted_client.dart';
 import 'package:plezy/ted/ted_models.dart';
 import 'package:plezy/ted/ted_source_cache.dart';
+import 'package:plezy/ted/ted_source_models.dart';
 import 'ted_auth_test.dart' show MemoryStore, pair, response;
 import 'ted_sources_test.dart' show sourcePage, media, sourceId;
 
@@ -32,6 +33,32 @@ Map<String, dynamic> favoritePage(TedMediaIdentity target, int handle, {bool gro
 }
 
 void main() {
+  test('staging cached results and changing a Favorite cannot restart the original source lifetime', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final fetchedAt = DateTime.utc(2026, 12, 8, 15, 49);
+    var now = fetchedAt;
+    final cache = TedSourceCache(db, now: () => now);
+    final auth = TedAuth(store: MemoryStore(), now: () => now);
+    addTearDown(auth.close);
+    final client = TedClient(auth);
+    final data = favoritePage(media, 1);
+    final id = (data['sources'] as List).single['id'] as String;
+    await cache.write('profile', media, data);
+    now = now.add(const Duration(hours: 11));
+    await cache.favorite('profile', id, 'b' * 64, true);
+    final page = TedSourcePage.fromJson((await cache.read('profile', media))!, media);
+    expect(page.fetchedAt, fetchedAt);
+    expect(page.choices.single.favorite, isTrue);
+    client.stagePreparedSources(media, page.withChoices(page.choices));
+    now = fetchedAt.add(TedSourcePage.lifetime).subtract(const Duration(milliseconds: 1));
+    expect(client.takePreparedSources(media), isNotNull);
+    client.stagePreparedSources(media, page);
+    now = fetchedAt.add(TedSourcePage.lifetime);
+    expect(client.takePreparedSources(media), isNull);
+    expect(await cache.read('profile', media), isNull);
+  });
+
   test('Favorite cache changes stay within a series across episodes and profile contexts', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);

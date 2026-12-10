@@ -399,7 +399,7 @@ class TedClient {
   String get _sourceScope => jsonEncode([auth.server.toString(), auth.userId, auth.deviceId]);
   final _preparations = <String, TedPreparation>{};
   final _sourceLookups = <String, TedSourceLookup>{};
-  final _preparedPages = <TedMediaIdentity, TedSourcePage>{};
+  final _preparedPages = <TedMediaIdentity, ({String scope, DateTime stagedAt, TedSourcePage page})>{};
   final _sourceChoices = <String, TedSourceChoice>{};
   TedSourceChoice? sourceChoice(String? id) => _sourceChoices[id];
   TedSourcePage _rememberSources(TedSourcePage page) {
@@ -413,10 +413,22 @@ class TedClient {
   }
 
   void stagePreparedSources(TedMediaIdentity media, TedSourcePage page) {
-    _preparedPages[media] = _rememberSources(page);
+    _preparedPages[media] = (scope: _sourceScope, stagedAt: auth.now(), page: _rememberSources(page));
   }
 
-  TedSourcePage? takePreparedSources(TedMediaIdentity media) => _preparedPages.remove(media);
+  TedSourcePage? takePreparedSources(TedMediaIdentity media) {
+    final staged = _preparedPages.remove(media);
+    if (staged == null) return null;
+    final now = auth.now();
+    if (staged.scope != _sourceScope ||
+        now.isBefore(staged.stagedAt) ||
+        now.difference(staged.stagedAt) >= TedSourcePage.lifetime ||
+        staged.page.expiredAt(now)) {
+      return null;
+    }
+    return staged.page;
+  }
+
   TedPreparation prepareSource(TedMediaIdentity media, String sourceId, {bool allowAdd = false}) {
     final old = _preparations[sourceId];
     if (old != null && (!old.reusable || allowAdd && !old.allowAdd)) _preparations.remove(sourceId);
@@ -807,6 +819,7 @@ class TedClient {
         final cached = await sourceCache!.read(scope, media);
         if (cached != null) return TedSourcePage.fromJson(cached, media);
       }
+      final fetchedAt = auth.now();
       final started = Stopwatch()..start();
       final raw = await auth.json(
         'POST',
@@ -818,12 +831,12 @@ class TedClient {
           if (preferredAddonId.isNotEmpty) 'preferred_addon': preferredAddonId,
         },
       );
-      final page = TedSourcePage.fromJson(raw, media);
+      final page = TedSourcePage.fromJson(raw, media, fetchedAt: fetchedAt);
       appLogger.i(
         'TED sources loaded: media=${media.kind}/${media.id} elapsed_ms=${started.elapsedMilliseconds} '
         'choices=${page.choices.length} partial=${page.lookupUnavailable}',
       );
-      if (_sourceScope == scope) await sourceCache?.write(scope, media, raw);
+      if (_sourceScope == scope) await sourceCache?.write(scope, media, raw, fetchedAt: fetchedAt);
       return page;
     });
     _sourceLookups[key] = lookup;

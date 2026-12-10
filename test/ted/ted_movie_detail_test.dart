@@ -47,6 +47,7 @@ class MovieFixture extends CatalogBrowseFixture {
   Completer<TedMetadataSnapshot>? heldMetadata;
   int metadataReads = 0;
   int mappedReads = 0, sourceReads = 0;
+  final sourceRefreshes = <bool>[];
   Completer<TedSourcePage>? heldMapping, heldSources;
   TedTitle data(TedMediaIdentity media) => TedTitle.fromJson({
     ...titleData(kind: media.kind, id: media.id, ready: mapped, played: played),
@@ -90,6 +91,7 @@ class MovieFixture extends CatalogBrowseFixture {
     Future<void>? abortTrigger,
   }) async {
     sourceReads++;
+    sourceRefreshes.add(forceRefresh);
     if (failSources) throw const TedFailure('addon_unavailable');
     return heldSources?.future ?? sourcePage;
   }
@@ -163,6 +165,57 @@ void main() {
 
   Finder getPlay() => find.descendant(of: find.byType(TedPlayButton), matching: find.byType(FilledButton));
   Finder provider() => find.byType(DropdownButtonFormField<String>);
+  for (final sameFile in [true, false]) {
+    testWidgets(
+      'expired detail selection ${sameFile ? 'renews the same file before Play' : 'cannot use a different refreshed file'}',
+      (tester) async {
+        const otherSource = '33333333-3333-4333-8333-333333333333';
+        final client = MovieFixture()
+          ..mapped = false
+          ..sourcePage = TedSourcePage(
+            false,
+            false,
+            [TedSourceChoice(firstSource, 'Torrentio', 'Selected file', '', addonId: 'a' * 64, sourceKey: 'b' * 64)],
+            [],
+            null,
+            fetchedAt: DateTime.now().subtract(TedSourcePage.lifetime),
+          );
+        await mount(tester, client);
+        await tester.pumpAndSettle();
+        client.sourcePage = TedSourcePage(
+          false,
+          false,
+          [
+            TedSourceChoice(
+              otherSource,
+              'Torrentio',
+              'Different favorite',
+              '',
+              addonId: 'a' * 64,
+              sourceKey: 'c' * 64,
+              favorite: true,
+            ),
+            if (sameFile)
+              TedSourceChoice(secondSource, 'Torrentio', 'Selected file', '', addonId: 'a' * 64, sourceKey: 'b' * 64),
+          ],
+          [],
+          null,
+          preferredSource: otherSource,
+          fetchedAt: DateTime.now(),
+        );
+        await tester.tap(getPlay());
+        await tester.pumpAndSettle();
+        expect(client.sourceRefreshes, [false, true]);
+        expect(plays, sameFile ? [(secondSource, false)] : isEmpty);
+        if (!sameFile) {
+          expect(find.text(const TedFailure('source_selection_required').message), findsOneWidget);
+          expect(tester.widget<FilledButton>(getPlay()).onPressed, isNull);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   for (final kind in ['movie', 'episode']) {
     testWidgets('$kind entry waits for Play and player return focuses Play instead of the previous action', (
       tester,

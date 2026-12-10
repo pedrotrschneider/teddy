@@ -10,7 +10,7 @@ class TedSourceCache {
   final AppDatabase db;
   final DateTime Function() now;
   TedSourceCache(this.db, {DateTime Function()? now}) : now = now ?? DateTime.now;
-  static const lifetime = Duration(hours: 12);
+  static const lifetime = TedSourcePage.lifetime;
 
   Future<Map<String, dynamic>?> read(String scope, TedMediaIdentity media) async {
     final row = await db
@@ -31,10 +31,10 @@ class TedSourceCache {
     final data = Map<String, dynamic>.from(jsonDecode(row.read<String>('value')) as Map);
     TedSourcePage.fromJson(data, media);
     if (debugLoggingEnabled) appLogger.d('TED source cache: phase=hit kind=${media.kind} age_ms=$age');
-    return {...data, '_cached': true};
+    return {...data, '_cached': true, '_saved_at': row.read<int>('saved_at')};
   }
 
-  Future<void> write(String scope, TedMediaIdentity media, Map<String, dynamic> data) async {
+  Future<void> write(String scope, TedMediaIdentity media, Map<String, dynamic> data, {DateTime? fetchedAt}) async {
     final page = TedSourcePage.fromJson(data, media);
     // Partial success is useful, but a provider outage must not replace a good
     // result or become a twelve-hour cached failure.
@@ -42,7 +42,7 @@ class TedSourceCache {
     await db.customStatement(
       'INSERT INTO ted_source_cache(scope,media,saved_at,value) VALUES(?,?,?,?) '
       'ON CONFLICT(scope,media) DO UPDATE SET saved_at=excluded.saved_at,value=excluded.value',
-      [scope, jsonEncode(media.toJson()), now().millisecondsSinceEpoch, jsonEncode(data)],
+      [scope, jsonEncode(media.toJson()), (fetchedAt ?? now()).millisecondsSinceEpoch, jsonEncode(data)],
     );
     await db.customStatement('DELETE FROM ted_source_cache WHERE saved_at<?', [
       now().subtract(lifetime).millisecondsSinceEpoch,

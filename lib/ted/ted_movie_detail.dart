@@ -76,6 +76,7 @@ class TedMovieDetailState extends State<TedMovieDetail> {
     final choice = _stremio?.choices.where((c) => c.id == _selected).firstOrNull;
     final eligible =
         _provider == 'stremio' &&
+        _stremio?.expiredAt(widget.client.auth.now()) != true &&
         choice != null &&
         (choice.favorite || choice.recentRank > 0) &&
         TedPreparation.eligible(choice);
@@ -254,8 +255,11 @@ class TedMovieDetailState extends State<TedMovieDetail> {
 
   String _message(Object error) => error is TedFailure ? error.message : const TedFailure('unavailable').message;
   void _retainSource(TedSourcePage page) {
+    final previousUsable = _stremio?.expiredAt(widget.client.auth.now()) != true;
     _firstSourcesAt ??= DateTime.now();
-    if (page.lookupUnavailable && DateTime.now().difference(_firstSourcesAt!) < const Duration(minutes: 10)) {
+    if (previousUsable &&
+        page.lookupUnavailable &&
+        DateTime.now().difference(_firstSourcesAt!) < const Duration(minutes: 10)) {
       final retained =
           _stremio?.choices
               .where(
@@ -272,7 +276,9 @@ class TedMovieDetailState extends State<TedMovieDetail> {
     final old = _stremio?.choices.where((c) => c.id == _selected).firstOrNull;
     final firstLoad = old == null;
     // A transient empty provider result must not erase playable choices.
-    if (page.lookupUnavailable && page.choices.isEmpty && _stremio?.choices.isNotEmpty == true) return;
+    if (previousUsable && page.lookupUnavailable && page.choices.isEmpty && _stremio?.choices.isNotEmpty == true) {
+      return;
+    }
     _stremio = page;
     if (page.choices.any((source) => source.id == _selected)) return;
     // Refreshed handles require a new explicit selection. Display labels do
@@ -339,7 +345,12 @@ class TedMovieDetailState extends State<TedMovieDetail> {
 
   Future<void> _choose() async {
     if (_working || _blockingSourceLoad) return;
-    if (!_hasSources && (_stremio == null || _sourceError != null)) await _loadStremio();
+    if (_stremio?.expiredAt(widget.client.auth.now()) == true) {
+      await _loadStremio(forceRefresh: true);
+    } else if (!_hasSources && (_stremio == null || _sourceError != null)) {
+      await _loadStremio();
+    }
+    if (_stremio?.expiredAt(widget.client.auth.now()) == true) return;
     if (!mounted || _stremio == null || !_hasSources && _sourceError != null) return;
     var pickerPage = _stremio!;
     final chosen = await chooseTedSource(
@@ -376,6 +387,39 @@ class TedMovieDetailState extends State<TedMovieDetail> {
     }
   }
 
+  Future<void> _refreshExpiredSelection() async {
+    if (_provider != 'stremio' || _stremio?.expiredAt(widget.client.auth.now()) != true) return;
+    final selected = _stremio!.choices.where((choice) => choice.id == _selected).firstOrNull;
+    final generation = _generation;
+    widget.client.discardPreparation(_preparation);
+    _preparation = null;
+    final page = await widget.client.stremioSources(_title.media, forceRefresh: true);
+    if (!mounted) return;
+    if (generation != _generation) throw const TedFailure('source_selection_required');
+    // Renew only the same selected release/file. Favorite, binge group and
+    // display labels cannot authorize substituting a different source.
+    final matches = page.choices
+        .where(
+          (choice) =>
+              selected != null &&
+              selected.sourceKey.isNotEmpty &&
+              choice.addonId == selected.addonId &&
+              choice.sourceKey == selected.sourceKey,
+        )
+        .toList();
+    final match = !page.expiredAt(widget.client.auth.now()) && matches.length == 1 ? matches.single : null;
+    setState(() {
+      _stremio = page;
+      _selected = match?.id;
+    });
+    if (match == null) throw const TedFailure('source_selection_required');
+  }
+
+  Future<void> _play(bool fromBeginning) => _work(() async {
+    await _refreshExpiredSelection();
+    if (mounted) await widget.onPlay(_title, _source, fromBeginning);
+  }, restorePlay: true);
+
   Future<void> _work(Future<void> Function() action, {bool restorePlay = false}) async {
     if (_working) return;
     final restoreFocus = _actions.currentState?.hasFocus ?? false;
@@ -409,15 +453,11 @@ class TedMovieDetailState extends State<TedMovieDetail> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         _selectable(
-          TedPlayButton(
-            focusNode: _playFocus,
-            title: _title,
-            onPressed: _playable ? () => _work(() => widget.onPlay(_title, _source, false), restorePlay: true) : null,
-          ),
+          TedPlayButton(focusNode: _playFocus, title: _title, onPressed: _playable ? () => _play(false) : null),
         ),
         _selectable(
           OutlinedButton.icon(
-            onPressed: _playable ? () => _work(() => widget.onPlay(_title, _source, true), restorePlay: true) : null,
+            onPressed: _playable ? () => _play(true) : null,
             icon: const Icon(Icons.restart_alt),
             label: const Text('Start from the beginning'),
           ),
@@ -428,7 +468,10 @@ class TedMovieDetailState extends State<TedMovieDetail> {
             media: _title.media,
             label: 'Download',
             onPressed: _playable && widget.onDownload != null
-                ? () => _work(() => widget.onDownload!(_title, _source))
+                ? () => _work(() async {
+                    await _refreshExpiredSelection();
+                    if (mounted) await widget.onDownload!(_title, _source);
+                  })
                 : null,
           ),
         ),

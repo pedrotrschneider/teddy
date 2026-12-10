@@ -87,6 +87,12 @@ class TedSourceIssue {
 }
 
 class TedSourcePage {
+  static const lifetime = Duration(hours: 12);
+  final DateTime? fetchedAt;
+
+  bool expiredAt(DateTime now) =>
+      fetchedAt != null && (now.isBefore(fetchedAt!) || now.difference(fetchedAt!) >= lifetime);
+
   final bool mapped, ready;
   final bool lookupUnavailable;
   final bool cached;
@@ -113,6 +119,7 @@ class TedSourcePage {
     this.lookupUnavailable = false,
     this.cached = false,
     this.unavailableAddons = const {},
+    this.fetchedAt,
   });
   TedSourcePage withChoices(List<TedSourceChoice> values) => TedSourcePage(
     mapped,
@@ -127,8 +134,9 @@ class TedSourcePage {
     lookupUnavailable: lookupUnavailable,
     cached: cached,
     unavailableAddons: unavailableAddons,
+    fetchedAt: fetchedAt,
   );
-  factory TedSourcePage.fromJson(Map<String, dynamic> data, TedMediaIdentity media) {
+  factory TedSourcePage.fromJson(Map<String, dynamic> data, TedMediaIdentity media, {DateTime? fetchedAt}) {
     try {
       if (TedMediaIdentity.fromJson(data['media'] as Map<String, dynamic>) != media ||
           !['mapped', 'addons'].contains(data['mode'])) {
@@ -252,6 +260,11 @@ class TedSourcePage {
         unavailableAddons: unavailableAddons,
         addons: addons,
         addonIssues: addonIssues,
+        fetchedAt:
+            fetchedAt ??
+            (data['_saved_at'] == null
+                ? null
+                : DateTime.fromMillisecondsSinceEpoch(data['_saved_at'] as int, isUtc: true)),
       );
     } catch (_) {
       throw const TedFailure('invalid_response');
