@@ -58,6 +58,7 @@ void main() {
       now: () => now,
       backgroundWorkAllowed: () => activity.backgroundWorkAllowed,
       client: MockClient((r) async {
+        if (r.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (r.url.path.endsWith('/login')) return response(pair(now));
         if (r.url.path.endsWith('/refresh')) {
           rotations++;
@@ -119,6 +120,7 @@ void main() {
         return release.future;
       },
       client: MockClient((r) async {
+        if (r.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (r.url.path.endsWith('/refresh')) rotations++;
         return response(
           pair(now, suffix: rotations == 0 ? 'a' : 'b', familyExpiresAt: credentials.saved?.tokens.familyExpiresAt),
@@ -153,6 +155,7 @@ void main() {
         return release.future;
       },
       client: MockClient((r) async {
+        if (r.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (r.url.path.endsWith('/refresh')) rotations++;
         return response(
           pair(now, suffix: rotations == 0 ? 'a' : 'b', familyExpiresAt: credentials.saved?.tokens.familyExpiresAt),
@@ -182,6 +185,7 @@ void main() {
       now: () => now,
       backgroundWorkAllowed: () => activity.backgroundWorkAllowed,
       client: MockClient((r) async {
+        if (r.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (r.url.path.endsWith('/login')) return response(pair(now));
         entered.complete();
         await release.future;

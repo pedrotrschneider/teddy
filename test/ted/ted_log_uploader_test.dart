@@ -47,6 +47,7 @@ void main() {
       now: () => now,
       networkAllowed: () => awake,
       client: MockClient((request) async {
+        if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (request.url.path.endsWith('/refresh')) rotations++;
         return response(
           pair(now, suffix: rotations == 0 ? 'a' : 'b', familyExpiresAt: credentials.saved?.tokens.familyExpiresAt),

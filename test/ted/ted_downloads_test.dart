@@ -218,6 +218,7 @@ void main() {
     final auth = TedAuth(
       store: credentialStore,
       client: MockClient((r) async {
+        if (r.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (r.url.path.endsWith('/refresh')) {
           rotations++;
           return response(

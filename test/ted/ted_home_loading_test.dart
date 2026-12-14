@@ -65,6 +65,7 @@ void main() {
       now: () => now,
       client: MockClient((request) async {
         if (request.url.path.endsWith('/login')) return response(pair(now));
+        if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         return response({'error': 'sign_in_required'}, 401);
       }),
     );

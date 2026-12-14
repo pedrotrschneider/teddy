@@ -248,7 +248,11 @@ class TedLogUploader {
 
   Future<void> _flush() async {
     await _persistPending();
-    if (!_captureAllowed || !networkAllowed() || !auth().signedIn || _retryAt != null && now().isBefore(_retryAt!)) {
+    if (!_captureAllowed ||
+        !networkAllowed() ||
+        !auth().signedIn ||
+        auth().offline.value ||
+        _retryAt != null && now().isBefore(_retryAt!)) {
       return;
     }
     final owner = auth(), scope = _scope!, generation = _generation;

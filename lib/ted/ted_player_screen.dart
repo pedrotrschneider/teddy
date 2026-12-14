@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
+import 'ted_player_display.dart';
 import '../mpv/mpv.dart';
 import '../media/media_item.dart';
 import '../providers/playback_state_provider.dart';
@@ -175,7 +175,7 @@ class _TeddyPlayerState extends State<TeddyPlayer> {
     super.initState();
     HardwareKeyboard.instance.addHandler(_backWithoutFocus);
     _playback.addListener(_changed);
-    unawaited(WakelockPlus.enable().catchError((Object _) {}));
+    TedPlayerDisplay.instance.acquire();
     unawaited(_open());
     unawaited(
       widget.episodeTargets
@@ -439,7 +439,7 @@ class _TeddyPlayerState extends State<TeddyPlayer> {
     _playback.removeListener(_changed);
     final retiredCache = widget.nextCache;
     unawaited(_playback.closePlayer().whenComplete(() => retiredCache?.dispose()));
-    unawaited(WakelockPlus.disable().catchError((Object _) {}));
+    TedPlayerDisplay.instance.release();
     super.dispose();
   }
 

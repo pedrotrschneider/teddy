@@ -56,6 +56,7 @@ class ControlFixture {
     store: credentialStore,
     now: () => now,
     client: MockClient((request) async {
+      if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
       if (request.url.path.endsWith('/login')) return response(pair(now));
       if (request.url.path.endsWith('/refresh')) {
         rotations++;
@@ -1423,6 +1424,7 @@ void main() {
           store: credentialStore,
           now: () => now,
           client: MockClient((request) async {
+            if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
             if (request.url.path.endsWith('/login')) return response(pair(now));
             if (request.url.path.endsWith('/refresh')) {
               rotations++;

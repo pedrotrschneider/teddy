@@ -56,6 +56,7 @@ import 'teddy_settings_screen.dart';
 class TedBrowseScreen extends StatefulWidget {
   final TedClient client;
   final TedDownloads? downloads;
+  final ValueChanged<bool>? onLocalPlayback;
   final TedPlay onPlay;
   final TedPlay? onDownload;
   final TedPlay? onDownloadSeries;
@@ -72,6 +73,7 @@ class TedBrowseScreen extends StatefulWidget {
     super.key,
     required this.client,
     this.downloads,
+    this.onLocalPlayback,
     required this.onPlay,
     this.onDownload,
     this.onDownloadSeries,
@@ -1717,6 +1719,7 @@ class TedBrowseScreenState extends State<TedBrowseScreen> {
             child: _section == 'downloads' && widget.downloads != null
                 ? TedDownloadsScreen(
                     key: _downloadsKey,
+                    onLocalPlayback: widget.onLocalPlayback,
                     downloads: widget.downloads!,
                     embedded: true,
                     horizontalInset: _catalogContentInset,

@@ -336,7 +336,7 @@ class TedDownloads extends ChangeNotifier {
       if (result[media]!.media != media) throw const TedFailure('invalid_response');
     }
     var fresh = false;
-    if (client.auth.signedIn && result.isNotEmpty) {
+    if (client.auth.signedIn && !client.auth.offline.value && result.isNotEmpty) {
       try {
         final ids = result.keys.toList(), fetched = <TedMediaIdentity, TedDownloadWatch>{};
         for (var i = 0; i < ids.length; i += 200) {
@@ -542,6 +542,7 @@ class TedDownloads extends ChangeNotifier {
       .whenComplete(() => _policyRun = null);
 
   Future<void> _applyPolicies() async {
+    if (client.auth.offline.value) return;
     if (_shutdown != null || _maintenance != null) return;
     final settings = await SettingsService.getInstance();
     final blocked =
@@ -894,6 +895,7 @@ class TedDownloads extends ChangeNotifier {
   }
 
   void pumpQueue() {
+    if (client.auth.offline.value) return;
     if (_shutdown != null || _maintenance != null || !client.auth.signedIn) return;
     if (_queueRun != null) {
       _queueAgain = true;
@@ -1030,11 +1032,23 @@ class TedDownloads extends ChangeNotifier {
     await _configureDownloadLimit();
     final jobs = <String, Future<void>>{};
     try {
-      while (!_disposed && _shutdown == null && _maintenance == null && scope == owner && client.auth.signedIn) {
+      while (!_disposed &&
+          _shutdown == null &&
+          _maintenance == null &&
+          scope == owner &&
+          client.auth.signedIn &&
+          !client.auth.offline.value) {
         final wake = _queueWake.future;
         final busy = jobs.keys.toSet();
         final entries = await queueEntries();
-        if (_disposed || _shutdown != null || _maintenance != null || scope != owner || !client.auth.signedIn) break;
+        if (_disposed ||
+            _shutdown != null ||
+            _maintenance != null ||
+            scope != owner ||
+            !client.auth.signedIn ||
+            client.auth.offline.value) {
+          break;
+        }
         for (final entry in entries) {
           if (jobs.length >= _downloadLimit) break;
           final id = entry['id'] as String;
@@ -1634,6 +1648,7 @@ class TedDownloads extends ChangeNotifier {
   /// Cache episode/season artwork in the same owned download directory for offline
   /// folder presentation. This work shares removal/shutdown fencing.
   Future<void> cacheFolderArtwork(Map<String, dynamic> saved) {
+    if (client.auth.offline.value) return Future.value();
     final id = saved['id'] as String;
     if (_shutdown != null ||
         _maintenance != null ||

@@ -27,6 +27,9 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.edde746.plezy.car.CarRestrictionsMonitor
 import com.edde746.plezy.exoplayer.ExoPlayerPlugin
 import com.edde746.plezy.mpv.MpvAudioPlayerPlugin
@@ -756,6 +759,7 @@ class MainActivity : FlutterActivity() {
    */
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
+    if (playerActive) applyPlayerDisplay()
     val diff = lastConfig?.diff(newConfig) ?: 0
     lastConfig = Configuration(newConfig)
     val foldClass = (diff and FOLD_CONFIG_MASK) != 0 ||
@@ -844,8 +848,42 @@ class MainActivity : FlutterActivity() {
     }
   }
 
+  private var playerActive = false
+
+  private fun applyPlayerDisplay() {
+    val decor = window.decorView
+    val controller = WindowCompat.getInsetsController(window, decor)
+    val bars = WindowInsetsCompat.Type.systemBars()
+    decor.keepScreenOn = playerActive
+    if (playerActive) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(bars)
+    } else {
+      cancelPendingSystemBarsHide()
+      systemBarsReassertPending = false
+      window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+      controller.show(bars)
+    }
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus && playerActive) applyPlayerDisplay()
+  }
+
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
+    MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "teddy/player_display").setMethodCallHandler { call, result ->
+      if (call.method == "setActive" && call.arguments is Boolean) {
+        playerActive = call.arguments as Boolean
+        applyPlayerDisplay()
+        result.success(null)
+      } else {
+        result.notImplemented()
+      }
+    }
     flutterEngine.plugins.add(MpvPlayerPlugin())
     flutterEngine.plugins.add(ExoPlayerPlugin())
     flutterEngine.plugins.add(MpvAudioPlayerPlugin())

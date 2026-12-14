@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HttpDate, gzip;
+import 'dart:io' show HttpDate, IOException, gzip;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -95,6 +95,7 @@ class TedAuth {
 
   Future<bool> restore() => _exclusive(() async {
     _epoch++;
+    _offline.value = false;
     _compatibilityIssue.value = null;
     _credentials = null;
     _offlineIdentity = null;
@@ -105,6 +106,7 @@ class TedAuth {
     if (value.refreshPending ||
         !now().isBefore(value.tokens.refreshExpiresAt) ||
         !now().isBefore(value.tokens.familyExpiresAt)) {
+      appLogger.w('TED auth: phase=restore_sign_in_required pending=${value.refreshPending}');
       throw const TedFailure('sign_in_required');
     }
     _credentials = value;
@@ -115,6 +117,7 @@ class TedAuth {
 
   Future<void> login(String server, String username, String password, String deviceName) => _exclusive(() async {
     _epoch++;
+    _offline.value = false;
     _compatibilityIssue.value = null;
     _credentials = null;
     _offlineIdentity = null;
@@ -141,6 +144,60 @@ class TedAuth {
     appLogger.i('TED auth: phase=signed_in');
   });
 
+  final _offline = ValueNotifier(false);
+  ValueListenable<bool> get offline => _offline;
+  Future<bool>? _checking;
+  Future<void>? _reconnecting;
+
+  // A failed catalog, media or image request alone says nothing about TED.
+  // Confirm against the same origin without sending either token.
+  Future<bool> checkServer() {
+    final base = offlineServer;
+    if (_closed || base == null || !networkAllowed()) return Future.value(false);
+    return _checking ??= _probe(base, _epoch).whenComplete(() => _checking = null);
+  }
+
+  Future<bool> _probe(Uri base, int epoch) async {
+    try {
+      final result = await _send(base, 'GET', '/api/client/v1/version', maxBytes: 4096);
+      if (_closed || epoch != _epoch) return false;
+      if (result.statusCode == 200 && result.headers.containsKey('x-ted-compatibility-version')) {
+        _requireSuccess(result, base);
+        return true;
+      }
+    } on TedFailure catch (error) {
+      if (error.code == 'incompatible_version') return false;
+    }
+    if (!_closed && epoch == _epoch && networkAllowed() && !_offline.value) {
+      appLogger.i('TED auth: phase=server_unreachable');
+      _offline.value = true;
+    }
+    return false;
+  }
+
+  Future<void> reconnect() => _reconnecting ??= _reconnect().whenComplete(() => _reconnecting = null);
+
+  Future<void> _reconnect() async {
+    final epoch = _epoch;
+    if (!_offline.value || !backgroundWorkAllowed() || !await checkServer()) return;
+    if (_closed || epoch != _epoch || !backgroundWorkAllowed()) return;
+    if (signedIn) {
+      try {
+        final me = _object(
+          await _authenticated('GET', '/api/client/v1/auth/me', foregroundOnly: true, reconnecting: true),
+        );
+        final user = me['user'];
+        if (user is! Map || user['id'] != userId || me['family_id'] != familyId || me['device_id'] != deviceId) return;
+      } on TedFailure {
+        if (signedIn) return;
+      }
+    }
+    if (!_closed && epoch == _epoch) {
+      appLogger.i('TED auth: phase=server_reachable signed_in=$signedIn');
+      _offline.value = false;
+    }
+  }
+
   Future<void> _rotate() => _exclusive(() async {
     // Before the pending marker: a deferred rotation has no uncertain effects.
     _requireRotationAdmission();
@@ -148,9 +205,13 @@ class TedAuth {
     _requireRotationAdmission();
     final old = _credentials;
     if (old == null || !now().isBefore(old.tokens.refreshExpiresAt) || !now().isBefore(old.tokens.familyExpiresAt)) {
+      appLogger.w('TED auth: phase=refresh_sign_in_required credentials_present=${old != null}');
       _credentials = null;
       throw const TedFailure('sign_in_required');
     }
+    if (!await checkServer()) throw const TedFailure('unavailable');
+    _requireRotationAdmission();
+    if (_closed || !identical(_credentials, old)) throw const TedFailure('sign_in_required');
     final timing = Stopwatch()..start();
     var stage = 'pending_save';
     try {
@@ -177,7 +238,7 @@ class TedAuth {
       if (_closed) throw const TedFailure('sign_in_required');
       _credentials = replacement;
       appLogger.i('TED auth: phase=refresh_saved');
-    } catch (_) {
+    } catch (error) {
       appLogger.w(
         'TED auth: phase=refresh_uncertain_sign_in_required stage=$stage '
         'elapsed_ms=${timing.elapsedMilliseconds} network_allowed=${networkAllowed() ? 1 : 0} '
@@ -187,6 +248,11 @@ class TedAuth {
       // state is retained for crash recovery; a new login creates a new family.
       _credentials = null;
       await _invalidateStored(old);
+      if (stage == 'refresh_request' && error is TedFailure && error.code == 'unavailable') {
+        // The connection can drop after a successful preflight. Local playback
+        // remains available even though this family cannot be retried.
+        unawaited(checkServer());
+      }
       throw const TedFailure('sign_in_required');
     }
   });
@@ -229,7 +295,11 @@ class TedAuth {
     return _awaitRefresh(operation, foregroundOnly);
   }
 
-  Future<Map<String, String>> headers({bool foregroundOnly = false}) async {
+  Future<Map<String, String>> headers({bool foregroundOnly = false}) =>
+      _headers(foregroundOnly: foregroundOnly, reconnecting: false);
+
+  Future<Map<String, String>> _headers({required bool foregroundOnly, required bool reconnecting}) async {
+    if (_offline.value && !reconnecting) throw const TedFailure('unavailable');
     if (_closed || _credentials == null) throw const TedFailure('sign_in_required');
     _requireAdmission(foregroundOnly);
     if (_refreshing != null) await refresh(foregroundOnly: foregroundOnly);
@@ -306,10 +376,12 @@ class TedAuth {
     Future<void>? abortTrigger,
     bool compress = false,
     bool foregroundOnly = false,
+    bool reconnecting = false,
   }) async {
-    final first = await headers(foregroundOnly: foregroundOnly);
-    final base = server!;
     final epoch = _epoch;
+    final first = await _headers(foregroundOnly: foregroundOnly, reconnecting: reconnecting);
+    if (epoch != _epoch || !signedIn) throw const TedFailure('sign_in_required');
+    final base = server!;
     var response = await _send(
       base,
       method,
@@ -329,11 +401,13 @@ class TedAuth {
         await refresh(foregroundOnly: foregroundOnly);
       }
       if (epoch != _epoch || _closed) throw const TedFailure('sign_in_required');
+      final retry = await _headers(foregroundOnly: foregroundOnly, reconnecting: reconnecting);
+      if (epoch != _epoch || !signedIn) throw const TedFailure('sign_in_required');
       response = await _send(
         base,
         method,
         path,
-        headers: await headers(foregroundOnly: foregroundOnly),
+        headers: retry,
         body: body,
         maxBytes: maxBytes,
         abortTrigger: abortTrigger,
@@ -342,6 +416,13 @@ class TedAuth {
       );
       if (epoch != _epoch || _closed) throw const TedFailure('sign_in_required');
       if (response.statusCode == 401) {
+        // An unrelated request can rotate again while this retry is in flight.
+        // Fail the operation without clearing the new access token or resending.
+        if (signedIn && retry['Authorization'] != 'Bearer ${_credentials!.tokens.access}') {
+          appLogger.i('TED auth: phase=stale_retry_rejected');
+          throw const TedFailure('unavailable');
+        }
+        appLogger.w('TED auth: phase=current_retry_rejected');
         _credentials = null;
         throw const TedFailure('sign_in_required');
       }
@@ -359,6 +440,7 @@ class TedAuth {
 
   Future<void> logout({bool all = false}) => _exclusive(() async {
     _epoch++;
+    _offline.value = false;
     _compatibilityIssue.value = null;
     final old = _credentials ?? _offlineIdentity;
     _credentials = null;
@@ -404,12 +486,13 @@ class TedAuth {
     final abort = Completer<void>();
     // Source aggregation and selected-file preparation each have a bounded
     // network budget. Keep login/refresh/search on their ordinary deadline.
-    final budget =
-        method == 'POST' &&
-            (path == '/api/client/v1/playback/preparations' ||
-                path == '/api/client/v1/playback/sessions' ||
-                RegExp(r'^/api/client/v1/playback/sessions/[a-f0-9-]+/cache-plan$').hasMatch(path) ||
-                path == '/api/client/v1/downloads/resolve')
+    final budget = path == '/api/client/v1/version' && requestTimeout > const Duration(seconds: 4)
+        ? const Duration(seconds: 4)
+        : method == 'POST' &&
+              (path == '/api/client/v1/playback/preparations' ||
+                  path == '/api/client/v1/playback/sessions' ||
+                  RegExp(r'^/api/client/v1/playback/sessions/[a-f0-9-]+/cache-plan$').hasMatch(path) ||
+                  path == '/api/client/v1/downloads/resolve')
         ? playbackPreparationTimeout
         : method == 'POST' && path == '/api/client/v1/playback/sources'
         ? sourceLookupTimeout
@@ -460,13 +543,24 @@ class TedAuth {
           appLogger.d(message);
         }
       }
+      // Proxy login pages and gateway errors are not TED credential decisions.
+      if (headers != null &&
+          (response.statusCode == 401 || response.statusCode >= 500) &&
+          !response.headers.containsKey('x-ted-compatibility-version')) {
+        unawaited(checkServer());
+        throw const TedFailure('unavailable');
+      }
       return http.Response.bytes(bytes, response.statusCode, headers: response.headers);
     } on TedFailure catch (failure) {
       if (path != '/api/client/v1/diagnostics/batches') {
         appLogger.w('TED API: phase=response_rejected category=$category method=$method code=${failure.code}');
       }
       rethrow;
-    } catch (_) {
+    } catch (error) {
+      final transport = timedOut || error is http.ClientException || error is IOException || error is TimeoutException;
+      if (transport && !cancelled && headers != null && !_offline.value && base == server) {
+        unawaited(checkServer());
+      }
       if (path == '/api/client/v1/playback/sessions' ||
           path == '/api/client/v1/playback/sources' ||
           path == '/api/client/v1/playback/preparations') {
@@ -584,6 +678,7 @@ class TedAuth {
     _credentials = null;
     _compatibilityIssue.value = null;
     _compatibilityIssue.dispose();
+    _offline.dispose();
     client.close();
   }
 }

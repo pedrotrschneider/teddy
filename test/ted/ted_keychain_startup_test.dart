@@ -163,6 +163,14 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(find.byType(TedProfileScreen), findsOneWidget);
+        // Flutter's test HTTP client returns 400 instead of reaching TED.
+        // A saved account must still reach its local library without a login.
+        await tester.tap(find.text('Fixture'));
+        await until(() => find.text('Downloads · Offline').evaluate().isNotEmpty);
+        expect(find.text('Sign in'), findsNothing);
+        expect(find.byTooltip('Reconnect'), findsOneWidget);
+        expect(find.text('Sync history'), findsOneWidget);
+        expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Sync history')).onPressed, isNull);
         var closed = false;
         final closing = shutdown.requestExit().then((_) => closed = true);
         await until(() => closed);

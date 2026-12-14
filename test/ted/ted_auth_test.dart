@@ -98,6 +98,7 @@ void main() {
       store: store,
       now: () => now,
       client: MockClient((request) async {
+        if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (request.url.path.endsWith('/login')) return response(pair(now));
         expect(request.url.path.endsWith('/refresh'), true);
         expect(store.saved!.refreshPending, true);
@@ -148,6 +149,7 @@ void main() {
       store: store,
       now: () => now,
       client: MockClient((request) async {
+        if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (request.url.path.endsWith('/login')) return response(pair(now));
         if (request.url.path.endsWith('/refresh')) {
           expect(request.headers.containsKey('Authorization'), false);
@@ -181,6 +183,7 @@ void main() {
     final store = MemoryStore();
     var rotations = 0;
     final client = MockClient((request) async {
+      if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
       if (request.url.path.endsWith('/login')) return response(pair(now));
       rotations++;
       throw http.ClientException('secret must not appear');
@@ -242,6 +245,7 @@ void main() {
       store: MemoryStore(),
       now: () => now,
       client: MockClient((request) async {
+        if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (request.url.path.endsWith('/login')) return response(pair(now));
         if (request.url.path.endsWith('/refresh')) return response(pair(now, suffix: 'b'));
         seen.add(request.body);
@@ -264,6 +268,40 @@ void main() {
     );
     expect(reportCalls, 2);
     expect(seen[0], seen[1]);
+  });
+
+  test('a delayed retry rejection cannot clear a more recent rotation', () async {
+    final now = DateTime.utc(2026, 12, 14);
+    final waiting = Completer<void>(), release = Completer<void>();
+    var calls = 0, rotations = 0;
+    final auth = TedAuth(
+      store: MemoryStore(),
+      now: () => now,
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/login')) return response(pair(now));
+        if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
+        if (request.url.path.endsWith('/refresh')) return response(pair(now, suffix: ++rotations == 1 ? 'b' : 'c'));
+        if (++calls == 2) {
+          expect(request.headers['Authorization'], 'Bearer ted_a_${'b' * 43}');
+          waiting.complete();
+          await release.future;
+        }
+        return response({}, 401);
+      }),
+    );
+    addTearDown(auth.close);
+    await auth.login('https://ted.example', 'fixture', '', 'Fixture');
+    final pending = expectLater(
+      auth.json('POST', '/api/client/v1/playback/events'),
+      throwsA(isA<TedFailure>().having((e) => e.code, 'code', 'unavailable')),
+    );
+    await waiting.future;
+    await auth.refresh();
+    release.complete();
+    await pending;
+    expect(calls, 2);
+    expect((await auth.headers())['Authorization'], 'Bearer ted_a_${'c' * 43}');
+    expect(rotations, 2);
   });
 
   test('account switch during an old response never sends new credentials to the old host', () async {

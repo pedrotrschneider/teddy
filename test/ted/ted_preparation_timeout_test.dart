@@ -15,6 +15,7 @@ class HeldPreparationClient extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) {
     if (request.url.path.endsWith('/login')) return Future.value(reply(pair(now)));
     final path = request.url.path;
+    if (path.endsWith('/version')) return Future.value(reply({'version': '0.3.14'}));
     final pending = Completer<http.StreamedResponse>();
     calls[path] = pending;
     (request as http.AbortableRequest).abortTrigger!.then((_) {

@@ -223,7 +223,9 @@ class _TeddyAppState extends State<TeddyApp> {
           title: 'Teddy',
           navigatorObservers: [_focusRoutes, _backKeys],
           builder: (context, child) => TeddyDisplayBorders(
-            child: TeddyUiScale(child: TedFocusRecovery(routes: _focusRoutes, child: child!)),
+            child: TeddyUiScale(
+              child: TedFocusRecovery(routes: _focusRoutes, child: child!),
+            ),
           ),
           theme: monoTheme(dark: false),
           darkTheme: monoTheme(dark: true, oled: mode == prefs.ThemeMode.oled),
@@ -330,6 +332,7 @@ class _TeddyHomeState extends State<TeddyHome> {
   @override
   void initState() {
     super.initState();
+    _auth.offline.addListener(_connectionChanged);
     _profiles.addListener(_storageChanged);
     TedSystemActivity.instance.addListener(_systemActivityChanged);
     unawaited(_logSetup = _startLogUploader());
@@ -345,8 +348,29 @@ class _TeddyHomeState extends State<TeddyHome> {
     _shutdown?.stopServices = _stopServices;
   }
 
+  // Keep the originating Downloads widget alive through local episode changes,
+  // even when TED disappears or reconnects underneath the player route.
+  bool? _offlinePageDuringPlayback;
+
+  void _connectionChanged() {
+    if (!mounted || _showProfiles || (_shutdown?.closing ?? false)) return;
+    setState(() {});
+    if (!_auth.offline.value && _auth.signedIn && !_busy) {
+      _syncHistory();
+      unawaited(
+        _resumeProfileDownloads().catchError((Object _) {
+          appLogger.w('TED downloads: phase=profile_resume_failed');
+        }),
+      );
+    }
+  }
+
   void _syncHistory() {
     if (!TedSystemActivity.instance.backgroundWorkAllowed || _profiles.accessUnavailable || _showProfiles) return;
+    if (_auth.offline.value) {
+      unawaited(_auth.reconnect());
+      return;
+    }
     _logUploader?.resume();
     _downloads.pumpQueue();
     unawaited(_downloads.applyPolicies().catchError((Object _) {}));
@@ -525,6 +549,8 @@ class _TeddyHomeState extends State<TeddyHome> {
     _auth.close();
     _downloads.dispose();
     _auth = TedAuth(store: _profiles.connection(key), deviceId: widget.deviceId);
+    _auth.offline.addListener(_connectionChanged);
+    _offlinePageDuringPlayback = null;
     _client = TedClient(_auth, sourceCache: TedSourceCache(widget.store.db), homeCache: TedHomeCache(widget.store.db));
     _downloads = TedDownloads(_client, widget.store, widget.downloadRoot);
     _browseKey = GlobalKey<TedBrowseScreenState>();
@@ -554,24 +580,34 @@ class _TeddyHomeState extends State<TeddyHome> {
     _server.text = profile.server;
     _serverReadOnly = true;
     await _downloads.recover();
-    _showProfiles = false;
     try {
       await _auth.restore();
     } finally {
+      // Even a pending/expired bundle may identify this profile's local files.
+      if (_auth.offlineServer != null) await _auth.checkServer();
+      _showProfiles = false;
+      _logUploader?.resume();
       _downloads.startPolicies();
     }
+    if (_auth.offline.value) return;
     await _load();
     _syncHistory();
+    await _resumeProfileDownloads();
+  });
+
+  Future<void> _resumeProfileDownloads() async {
+    final downloads = _downloads;
     final scope = tedOfflineScope(_auth);
     if (scope != null) {
       for (final row in await widget.store.downloads(scope)) {
+        if (downloads != _downloads || _showProfiles || _auth.offline.value) return;
         if (row.remove('profile_paused') == true) {
           await widget.store.saveDownload(scope, row);
-          unawaited(_downloads.resume(row).catchError((Object _) {}));
+          unawaited(downloads.resume(row).catchError((Object _) {}));
         }
       }
     }
-  });
+  }
 
   Future<void> _addProfile() => _work(() async {
     await _pauseProfile();
@@ -938,6 +974,25 @@ class _TeddyHomeState extends State<TeddyHome> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_showProfiles && !_profiles.accessUnavailable && (_offlinePageDuringPlayback ?? _auth.offline.value)) {
+      final owner = _auth;
+      return TedCompatibilityPrompt(
+        auth: owner,
+        downloadRoot: widget.downloadRoot.path,
+        child: TedBackScope(
+          onBack: () {
+            if (!_busy) unawaited(_work(() => _switchProfile()));
+          },
+          child: TedDownloadsScreen(
+            downloads: _downloads,
+            onProfiles: _busy ? null : () => _work(() => _switchProfile()),
+            onLocalPlayback: (active) {
+              if (mounted && identical(owner, _auth)) setState(() => _offlinePageDuringPlayback = active ? true : null);
+            },
+          ),
+        ),
+      );
+    }
     Widget page = TedUserAvatarScope(client: _client, child: _buildPage(context));
     if (!_showProfiles && !_auth.signedIn) {
       page = TedBackScope(
@@ -983,6 +1038,9 @@ class _TeddyHomeState extends State<TeddyHome> {
               Positioned.fill(
                 child: TedBrowseScreen(
                   key: _browseKey,
+                  onLocalPlayback: (active) {
+                    if (mounted) setState(() => _offlinePageDuringPlayback = active ? false : null);
+                  },
                   refreshEpoch: _catalogEpoch,
                   client: _client,
                   downloads: _downloads,

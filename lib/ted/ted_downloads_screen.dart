@@ -21,6 +21,8 @@ import 'ted_spoiler.dart';
 class TedDownloadsScreen extends StatefulWidget {
   final TedDownloads downloads;
   final bool embedded;
+  final VoidCallback? onProfiles;
+  final ValueChanged<bool>? onLocalPlayback;
   final double horizontalInset;
   final VoidCallback? onSidebar, onHeader, onReady;
   final Future<void> Function(Map<String, dynamic>)? onPlay;
@@ -28,6 +30,8 @@ class TedDownloadsScreen extends StatefulWidget {
     super.key,
     required this.downloads,
     this.embedded = false,
+    this.onProfiles,
+    this.onLocalPlayback,
     this.horizontalInset = 24,
     this.onSidebar,
     this.onHeader,
@@ -206,6 +210,15 @@ class TedDownloadsScreenState extends State<TedDownloadsScreen> {
       await widget.onPlay!(value);
       return;
     }
+    widget.onLocalPlayback?.call(true);
+    try {
+      await _playLocal(value);
+    } finally {
+      if (mounted) widget.onLocalPlayback?.call(false);
+    }
+  }
+
+  Future<void> _playLocal(Map<String, dynamic> value) async {
     final manager = widget.downloads;
     var current = value;
     while (mounted) {
@@ -267,34 +280,40 @@ class TedDownloadsScreenState extends State<TedDownloadsScreen> {
     final narrow = MediaQuery.sizeOf(context).width < 700;
     final imageWidth = node.kind == 'episode' ? (narrow ? 96.0 : 192.0) : (narrow ? 64.0 : 80.0);
     final imageHeight = node.kind == 'episode' ? (narrow ? 54.0 : 108.0) : (narrow ? 96.0 : 120.0);
-    final actions = <Widget>[
-      if (node.hasFailures) ...[
-        _failureAction(node, 'retry', 'Retry', () => widget.downloads.retryFailed(node.identities)),
-        _failureAction(node, 'source', 'Change selected source', () async {
-          await chooseTedBulkDownloads(context, widget.downloads, failed: node.identities);
-        }),
-      ],
-      if (saved != null && (status == 'downloading' || status == 'queued'))
-        TextButton(
-          onPressed: _working ? null : () => _work(() => widget.downloads.pause(saved['id'] as String)),
-          child: const Text('Pause'),
-        ),
-      if (saved != null && status != 'complete' && status != 'downloading' && status != 'queued' && !node.hasFailures)
-        TextButton(
-          onPressed: _working ? null : () => _work(() => widget.downloads.resumeDownload(saved)),
-          child: const Text('Resume'),
-        ),
-      if (saved == null && queued != null && status != 'queued' && !node.hasFailures)
-        TextButton(
-          onPressed: _working ? null : () => _work(() => widget.downloads.retryQueued(queued)),
-          child: const Text('Retry'),
-        ),
-      if (saved != null && (saved['missing_assets'] as List?)?.isNotEmpty == true)
-        TextButton(
-          onPressed: _working ? null : () => _work(() => widget.downloads.retryAssets(saved)),
-          child: const Text('Retry artwork/subtitles'),
-        ),
-    ];
+    final actions = widget.downloads.client.auth.offline.value
+        ? <Widget>[]
+        : <Widget>[
+            if (node.hasFailures) ...[
+              _failureAction(node, 'retry', 'Retry', () => widget.downloads.retryFailed(node.identities)),
+              _failureAction(node, 'source', 'Change selected source', () async {
+                await chooseTedBulkDownloads(context, widget.downloads, failed: node.identities);
+              }),
+            ],
+            if (saved != null && (status == 'downloading' || status == 'queued'))
+              TextButton(
+                onPressed: _working ? null : () => _work(() => widget.downloads.pause(saved['id'] as String)),
+                child: const Text('Pause'),
+              ),
+            if (saved != null &&
+                status != 'complete' &&
+                status != 'downloading' &&
+                status != 'queued' &&
+                !node.hasFailures)
+              TextButton(
+                onPressed: _working ? null : () => _work(() => widget.downloads.resumeDownload(saved)),
+                child: const Text('Resume'),
+              ),
+            if (saved == null && queued != null && status != 'queued' && !node.hasFailures)
+              TextButton(
+                onPressed: _working ? null : () => _work(() => widget.downloads.retryQueued(queued)),
+                child: const Text('Retry'),
+              ),
+            if (saved != null && (saved['missing_assets'] as List?)?.isNotEmpty == true)
+              TextButton(
+                onPressed: _working ? null : () => _work(() => widget.downloads.retryAssets(saved)),
+                child: const Text('Retry artwork/subtitles'),
+              ),
+          ];
     return Padding(
       key: ValueKey('download-row-${node.id}'),
       padding: EdgeInsets.only(left: node.depth * (narrow ? 24.0 : 48.0), bottom: 12),
@@ -481,6 +500,8 @@ class TedDownloadsScreenState extends State<TedDownloadsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final auth = widget.downloads.client.auth;
+    final offline = auth.offline.value;
     final body = ListView(
       padding: EdgeInsets.fromLTRB(widget.horizontalInset, widget.embedded ? 96 : 20, widget.horizontalInset, 20),
       children: [
@@ -495,7 +516,7 @@ class TedDownloadsScreenState extends State<TedDownloadsScreen> {
             children: [
               Expanded(child: Text('$_pending playback reports waiting to sync.')),
               TextButton(
-                onPressed: _working
+                onPressed: _working || offline
                     ? null
                     : () => _work(() async {
                         final scope = widget.downloads.scope;
@@ -514,10 +535,12 @@ class TedDownloadsScreenState extends State<TedDownloadsScreen> {
         if (widget.downloads.storageError != null)
           Text(widget.downloads.storageError!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         if (_tree.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(24),
+          Padding(
+            padding: const EdgeInsets.all(24),
             child: Text(
-              'No downloads for this account on this device. Open a movie, series, season or episode and select Download.',
+              offline
+                  ? 'No downloads for this account on this device.'
+                  : 'No downloads for this account on this device. Open a movie, series, season or episode and select Download.',
             ),
           ),
         for (final node in _visible) _row(node),
@@ -526,7 +549,19 @@ class TedDownloadsScreenState extends State<TedDownloadsScreen> {
     return widget.embedded
         ? body
         : Scaffold(
-            appBar: const TedAppBar(title: Text('Downloads')),
+            appBar: TedAppBar(
+              title: Text(offline ? 'Downloads · Offline' : 'Downloads'),
+              actions: [
+                if (offline)
+                  IconButton(tooltip: 'Reconnect', icon: const Icon(Icons.refresh), onPressed: auth.reconnect),
+                if (widget.onProfiles != null)
+                  IconButton(
+                    tooltip: 'Switch profile',
+                    icon: const Icon(Icons.person_outline),
+                    onPressed: widget.onProfiles,
+                  ),
+              ],
+            ),
             body: body,
           );
   }

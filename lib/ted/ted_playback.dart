@@ -1184,16 +1184,17 @@ class TedPlayback extends ChangeNotifier {
         _pending.removeRange(0, batch.length);
       }
       _syncFailure = null;
-      if (journal != null && scope != null && client.auth.signedIn) {
+      if (journal != null && scope != null && client.auth.signedIn && !client.auth.offline.value) {
         unawaited(
           journal!
-              .flush(client, scope!)
+              .flush(client, scope!, foregroundOnly: offline)
               .then(
                 (_) {
                   _syncFailure = null;
                   if (!_closed) notifyListeners();
                 },
                 onError: (Object error) {
+                  if (offline) return; // Already journaled. The Downloads page shows pending reports.
                   _syncFailure = const TedFailure('sync_pending');
                   if (!_closed) notifyListeners();
                 },

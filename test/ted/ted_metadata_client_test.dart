@@ -7,7 +7,7 @@ import 'package:plezy/ted/ted_auth.dart';
 import 'package:plezy/ted/ted_client.dart';
 import 'package:plezy/ted/ted_metadata_models.dart';
 import 'package:plezy/ted/ted_models.dart';
-import 'ted_auth_test.dart' show MemoryStore, pair;
+import 'ted_auth_test.dart' show MemoryStore, pair, response;
 
 const itemId = '11111111-1111-4111-8111-111111111111';
 const assetId = '22222222-2222-4222-8222-222222222222';
@@ -175,6 +175,7 @@ void main() {
       store: MemoryStore(),
       now: () => now,
       client: MockClient((request) async {
+        if (request.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (request.url.path.endsWith('/login')) {
           return http.Response(jsonEncode(pair(now)), 200, headers: {'x-ted-compatibility-version': '0.3'});
         }

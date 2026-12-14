@@ -45,6 +45,7 @@ void main() {
       now: () => now,
       networkAllowed: () => awake,
       client: MockClient((r) async {
+        if (r.url.path.endsWith('/version')) return response({'version': '0.3.14'});
         if (r.url.path.endsWith('/refresh')) rotations++;
         return response(
           pair(now, suffix: rotations == 0 ? 'a' : 'b', familyExpiresAt: store.saved?.tokens.familyExpiresAt),
@@ -81,6 +82,7 @@ void main() {
           now: () => now,
           networkAllowed: () => awake,
           client: MockClient((r) async {
+            if (r.url.path.endsWith('/version')) return response({'version': '0.3.14'});
             if (r.url.path.endsWith('/login')) return response(pair(now));
             entered.complete();
             await release.future;
