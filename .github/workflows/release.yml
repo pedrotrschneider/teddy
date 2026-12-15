@@ -45,7 +45,8 @@ jobs:
       matrix:
         include:
           - platform: macos
-            os: macos-26
+            # Avoid ARM64 runner capacity failures. ci_package.py checks both slices.
+            os: macos-26-intel
             arch: universal
           - platform: windows
             os: windows-2025
