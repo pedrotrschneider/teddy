@@ -76,8 +76,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Make room for Android native builds
+        id: android
         if: matrix.platform == 'android'
         run: |
+          echo "gradle_home=$HOME/.gradle" >> "$GITHUB_OUTPUT"
           # Only disposable hosted-runner tools unused by this Android job.
           df -h / "$GITHUB_WORKSPACE"
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
@@ -108,15 +110,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          # Reuse downloaded dependencies instead of fetching them on every
-          # clean runner, where Maven Central can throttle the shared egress.
-          cache: gradle
-          cache-dependency-path: |
-            android/**/*.gradle*
-            android/gradle/wrapper/gradle-wrapper.properties
-            android/gradle.properties
-            pubspec.lock
-            .github/workflows/release.yml
+      # Keep setup-java's cache paths and prefix so a fresh key can reuse
+      # existing downloads. Gradle still resolves and checks the pinned inputs.
+      - name: Cache Android Gradle dependencies
+        if: matrix.platform == 'android'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ steps.android.outputs.gradle_home }}/caches
+            ${{ steps.android.outputs.gradle_home }}/wrapper
+          key: setup-java-Linux-x64-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties', 'pubspec.lock') }}
+          restore-keys: |
+            setup-java-Linux-x64-gradle-
       - uses: android-actions/setup-android@v3
         if: matrix.platform == 'android'
         with:
