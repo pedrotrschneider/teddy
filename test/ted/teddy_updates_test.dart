@@ -129,6 +129,33 @@ void main() {
     expect(result.exitCode, 0);
     expect(await File(p.join(target.path, 'original')).readAsString(), 'keep');
   }, skip: Platform.isWindows);
+  test('a replacement that exits before health confirmation is moved aside and the old binary relaunched', () async {
+    final root = await Directory.systemTemp.createTemp('teddy-recovery-');
+    addTearDown(() => root.delete(recursive: true));
+    final target = await Directory(p.join(root.path, 'app')).create(),
+        payload = await Directory(p.join(root.path, 'new')).create();
+    final old = await File(p.join(target.path, 'Teddy')).writeAsString('#!/bin/sh\ntouch recovered\n');
+    final bad = await File(p.join(payload.path, 'Teddy')).writeAsString('#!/bin/sh\nexit 22\n');
+    await Process.run('/bin/chmod', ['+x', old.path, bad.path]);
+    final script = await File(p.join(root.path, 'install.sh')).writeAsString(teddyUnixUpdateScript);
+    final result = await Process.run('/bin/sh', [
+      script.path,
+      '99999999',
+      target.path,
+      payload.path,
+      'previous',
+      'cancel',
+      'install.log',
+      'linux',
+    ], workingDirectory: root.path);
+    expect(result.exitCode, 1);
+    expect(await old.readAsString(), contains('recovered'));
+    expect(await bad.readAsString(), contains('exit 22'));
+    for (var i = 0; i < 50 && !File(p.join(root.path, 'recovered')).existsSync(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(await File(p.join(root.path, 'recovered')).exists(), true);
+  }, skip: Platform.isWindows);
   for (final missingPayload in [false, true]) {
     test(
       'desktop helper waits for exit and ${missingPayload ? 'restores on replacement failure' : 'replaces and relaunches'}',
@@ -142,7 +169,9 @@ void main() {
         if (!missingPayload) {
           await payload.create();
           final binary = File(p.join(payload.path, 'Teddy'));
-          await binary.writeAsString('#!/bin/sh\ntouch "${dir.path}/started"\n');
+          await binary.writeAsString(
+            '#!/bin/sh\ntouch "${dir.path}/started"\ntouch "\$TEDDY_UPDATE_STAGE/healthy.json"\n',
+          );
           await Process.run('/bin/chmod', ['+x', binary.path]);
         }
         final script = File(p.join(stage.path, 'install.sh'));

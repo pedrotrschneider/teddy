@@ -342,11 +342,28 @@ done
 [ ! -e "$cancel" ] || exit 0
 mv "$target" "$backup"
 if ! mv "$payload" "$target"; then mv "$backup" "$target"; exit 1; fi
+# Watch the launched process itself. Never replace a live (even slow) bundle.
+launch="$target/Teddy"
+if [ "$platform" = macos ]; then launch="$target/Contents/MacOS/Teddy"; fi
+TEDDY_UPDATE_STAGE="$PWD" "$launch" >/dev/null 2>&1 &
+child=$!
+count=0
+while kill -0 "$child" 2>/dev/null; do
+  [ ! -f healthy.json ] || exit 0
+  count=$((count+1)); [ "$count" -lt 180 ] || { echo 'Startup unconfirmed; preserved both versions'; exit 1; }
+  sleep 1
+done
+wait "$child" || :
+[ ! -f healthy.json ] || exit 0
+echo 'Replacement exited before startup confirmation; rolling back'
+mv "$target" "$payload"
+mv "$backup" "$target"
 if [ "$platform" = macos ]; then
-  if ! /usr/bin/open "$target"; then mv "$target" "$payload"; mv "$backup" "$target"; /usr/bin/open "$target"; exit 1; fi
+  /usr/bin/open "$target"
 else
-  "$target/Teddy" >/dev/null 2>&1 &
+  "$launch" >/dev/null 2>&1 &
 fi
+exit 1
 ''';
 
 const teddyWindowsUpdateScript = r'''
@@ -363,7 +380,28 @@ try {
   Move-Item -LiteralPath $Target -Destination $Backup
   try {Move-Item -LiteralPath $Payload -Destination $Target}
   catch {Move-Item -LiteralPath $Backup -Destination $Target;throw}
-  try {Start-Process -FilePath (Join-Path $Target 'Teddy.exe') -WorkingDirectory $Target}
-  catch {Move-Item -LiteralPath $Target -Destination $Payload;Move-Item -LiteralPath $Backup -Destination $Target;throw}
+  $exe=Join-Path $Target 'Teddy.exe'
+  $proof=Join-Path $PSScriptRoot 'healthy.json'
+  $env:TEDDY_UPDATE_STAGE=$PSScriptRoot
+  try {$child=Start-Process -FilePath $exe -WorkingDirectory $Target -PassThru}
+  catch {
+    Remove-Item Env:TEDDY_UPDATE_STAGE -ErrorAction SilentlyContinue
+    Move-Item -LiteralPath $Target -Destination $Payload
+    Move-Item -LiteralPath $Backup -Destination $Target
+    Start-Process -FilePath $exe -WorkingDirectory $Target
+    throw
+  }
+  finally {Remove-Item Env:TEDDY_UPDATE_STAGE -ErrorAction SilentlyContinue}
+  for($i=0;$i -lt 180;$i++) {
+    if(Test-Path -LiteralPath $proof -PathType Leaf){exit 0}
+    if($child.WaitForExit(1000)){
+      if(Test-Path -LiteralPath $proof -PathType Leaf){exit 0}
+      Move-Item -LiteralPath $Target -Destination $Payload
+      Move-Item -LiteralPath $Backup -Destination $Target
+      Start-Process -FilePath $exe -WorkingDirectory $Target
+      throw 'Replacement exited before startup confirmation; rolled back'
+    }
+  }
+  throw 'Startup unconfirmed; preserved both versions'
 } catch {$_ | Out-File -LiteralPath $Log;exit 1}
 ''';

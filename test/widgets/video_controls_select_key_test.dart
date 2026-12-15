@@ -425,7 +425,14 @@ void main() {
   // only key on a remote that means "no thanks" also ended the episode.
   // Desktop, not TV, because Apple TV runs Back on key-down: the normal
   // down-consume/up-act path is where the claim has to hold.
+  // Prompt interaction tests opt into the button explicitly.
+  Future<void> enablePrompts() async {
+    await settings.write(SettingsService.skipIntroMode, SkipMarkerMode.button);
+    await settings.write(SettingsService.skipCreditsMode, SkipMarkerMode.button);
+  }
+
   group('declining a skip prompt', () {
+    setUp(enablePrompts);
     final introMarker = MediaMarker(id: 1, type: 'intro', startTimeOffset: 10000, endTimeOffset: 45000);
 
     Future<void> showPrompt(WidgetTester tester) async {
@@ -455,7 +462,7 @@ void main() {
     });
 
     // The button's own 7s auto-dismiss is armed for every prompt while
-    // auto-skip is off, which is the default. handleBackKeyAction acts on the
+    // the button mode is selected. handleBackKeyAction acts on the
     // key-up, so a timer landing mid-press used to flip the gate and hand the
     // press to the screen -- exiting the player on the very press meant to
     // keep it open.
@@ -603,6 +610,7 @@ void main() {
   // the chrome on desktop, so Select used to swallow the binding and toggle
   // playback under a prompt the viewer could see (#2577).
   group('the desktop skip binding', () {
+    setUp(enablePrompts);
     final introMarker = MediaMarker(id: 1, type: 'intro', startTimeOffset: 10000, endTimeOffset: 45000);
 
     Future<void> showPromptUnderChrome(WidgetTester tester) async {
@@ -672,6 +680,7 @@ void main() {
   // override is the only way to get a non-Apple TV, since the Apple override
   // sets both isTV and isAppleTV.
   group('declining a skip prompt on Android TV', () {
+    setUp(enablePrompts);
     setUp(() async {
       TvDetectionService.debugSetAppleTVOverride(null);
       await TvDetectionService.getInstance(forceTv: true);
@@ -701,6 +710,7 @@ void main() {
   });
 
   group('skip intro on a television', () {
+    setUp(enablePrompts);
     setUp(() async {
       TvDetectionService.debugSetAppleTVOverride(true);
       PlatformDetector.debugSetIsDesktopOSOverride(false);

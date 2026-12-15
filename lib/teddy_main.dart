@@ -138,6 +138,15 @@ class _TeddyStartupState extends State<_TeddyStartup> {
       _downloadRoot = Directory(p.join(support.path, 'ted-downloads'));
       if (mounted && !_exiting) setState(() => _ready = true);
       appLogger.i('Teddy app: phase=ready');
+      if (Platform.environment.containsKey('TEDDY_UPDATE_STAGE')) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(
+            Future<void>.delayed(const Duration(seconds: 5), () async {
+              if (mounted && _ready && !_failed && !_exiting) await confirmTeddyLaunch();
+            }),
+          );
+        });
+      }
     } catch (error, stack) {
       appLogger.e('Teddy app: phase=startup_failed', error: error, stackTrace: stack);
       if (mounted) setState(() => _failed = true);

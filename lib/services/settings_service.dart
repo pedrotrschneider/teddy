@@ -355,7 +355,7 @@ class _SkipMarkerModePref extends LegacyBoolEnumPref<SkipMarkerMode> {
   const _SkipMarkerModePref(super.key, {required super.legacyKey})
     : super(
         values: SkipMarkerMode.values,
-        defaultValue: SkipMarkerMode.button,
+        defaultValue: SkipMarkerMode.off,
         legacyTrue: SkipMarkerMode.auto,
         legacyFalse: SkipMarkerMode.button,
       );
@@ -928,11 +928,10 @@ class SettingsService extends BaseSharedPreferencesService {
   );
   static final displaySwitchDelay = IntPref('display_switch_delay', transform: (v) => v.clamp(0, 10));
 
-  static ThemeMode _tvAwareThemeModeDefault() => PlatformDetector.isTV() ? ThemeMode.oled : ThemeMode.system;
   static const themeMode = EnumPref<ThemeMode>(
     'theme_mode',
     values: ThemeMode.values,
-    defaultValueProvider: _tvAwareThemeModeDefault,
+    defaultValue: ThemeMode.system,
   );
   static const videoPlayerNavigationEnabled = BoolPref(
     'video_player_navigation_enabled',

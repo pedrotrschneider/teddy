@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../utils/app_logger.dart';
+import 'ted_version.dart';
 
 const teddyUpdateRetention = Duration(hours: 24);
 const teddyUpdateCleanupInterval = Duration(hours: 6);
@@ -92,14 +93,192 @@ class TeddyUpdateStage {
   }
 }
 
-/// Deletes only recognized update packages and owned, never-handed-off payloads.
-/// Previous bundles, logs and uncertain installer/recovery state are preserved.
-Future<void> cleanupTeddyUpdates({Directory? root, DateTime? now, String? executable}) async {
-  root ??= (await teddyUpdateLocation())?.parent;
+/// Only the replacement launched by the installer may acknowledge this stage.
+/// A same-directory rename prevents the helper from accepting a partial write.
+Future<void> confirmTeddyLaunch() async {
+  final path = Platform.environment['TEDDY_UPDATE_STAGE'];
+  if (path == null) return;
+  try {
+    final location = await teddyUpdateLocation();
+    final target = location?.target;
+    if (target == null ||
+        !p.equals(p.dirname(path), p.dirname(target)) ||
+        !p.basename(path).startsWith('.teddy-update-') ||
+        !await _directory(path)) {
+      return;
+    }
+    final marker = await _record(path, _ownerFile);
+    final archive = marker?['archive'];
+    if (marker?['product'] != 'Teddy' ||
+        marker?['format'] != 1 ||
+        archive is! String ||
+        !_packageName.hasMatch(archive) ||
+        !archive.startsWith('Teddy-$teddyReleaseVersion-') ||
+        !await _directory(p.join(path, 'previous')) ||
+        !await _regular(p.join(path, 'ready'))) {
+      return;
+    }
+    final temp = File(p.join(path, 'startup-$pid.tmp'));
+    await temp.create(exclusive: true);
+    await temp.writeAsString(jsonEncode({'target': target, 'archive': archive}), flush: true);
+    await temp.rename(p.join(path, 'healthy.json'));
+    await cleanupTeddyUpdates();
+  } catch (error) {
+    appLogger.w('Update startup confirmation failed: ${error.runtimeType}');
+  }
+}
+
+Future<bool> _directory(String path) async =>
+    await FileSystemEntity.type(path, followLinks: false) == FileSystemEntityType.directory;
+Future<bool> _regular(String path) async =>
+    await FileSystemEntity.type(path, followLinks: false) == FileSystemEntityType.file;
+Future<Map<String, dynamic>?> _record(String stage, String name) async {
+  final f = File(p.join(stage, name));
+  if (!await _regular(f.path) || await f.length() > 16384) return null;
+  try {
+    final data = jsonDecode(await f.readAsString());
+    return data is Map<String, dynamic> ? data : null;
+  } on FormatException {
+    return null;
+  }
+}
+
+Future<DateTime?> _completed(String stage, String target) async {
+  final proof = await _record(stage, 'healthy.json');
+  if (proof == null || proof['target'] != target) return null;
+  final owner = await _record(stage, _ownerFile);
+  final archive = owner?['archive'];
+  if (owner?['product'] != 'Teddy' ||
+      owner?['format'] != 1 ||
+      archive is! String ||
+      !_packageName.hasMatch(archive) ||
+      archive != proof['archive'] ||
+      archive.endsWith('.apk') ||
+      !await _regular(p.join(stage, 'ready')) ||
+      !await _directory(p.join(stage, 'previous'))) {
+    return null;
+  }
+  final previous = p.join(stage, 'previous');
+  if (archive.endsWith('-macos-universal.zip')) {
+    if (!await _directory(p.join(previous, 'Contents')) ||
+        !await _directory(p.join(previous, 'Contents', 'MacOS')) ||
+        !await _regular(p.join(previous, 'Contents', 'MacOS', 'Teddy'))) {
+      return null;
+    }
+    await for (final item in Directory(previous).list(followLinks: false)) {
+      if (!const {'Contents', '.DS_Store'}.contains(p.basename(item.path))) return null;
+    }
+  } else {
+    final executable = archive.endsWith('-windows-x64.zip') ? 'Teddy.exe' : 'Teddy';
+    if (!await _regular(p.join(previous, executable))) return null;
+    final release = await _record(previous, 'teddy-release.json');
+    if (release?['product'] != 'Teddy' || release?['entries'] is! List) return null;
+    await for (final item in Directory(previous).list(followLinks: false)) {
+      if (!(release!['entries'] as List).contains(p.basename(item.path)) && p.basename(item.path) != '.DS_Store') {
+        return null;
+      }
+    }
+  }
+  return File(p.join(stage, 'healthy.json')).lastModified();
+}
+
+// Recheck ownership under the stage lock. Preserve ties, unknown files, logs,
+// failed installs and the newest proven rollback for this exact installation.
+Future<void> _retirePrevious(Directory root, String target, String running) async {
+  final completed = <String, DateTime>{};
+  await for (final entry in root.list(followLinks: false)) {
+    if (entry is! Directory || !p.basename(entry.path).startsWith('.teddy-update-')) continue;
+    final time = await _completed(entry.path, target);
+    if (time != null) completed[entry.path] = time;
+  }
+  if (completed.length < 2) return;
+  final newest = completed.values.reduce((a, b) => a.isAfter(b) ? a : b);
+  for (final item in completed.entries) {
+    if (!item.value.isBefore(newest) || p.isWithin(item.key, running)) continue;
+    final stage = Directory(item.key);
+    final lease = await TeddyUpdateStage.acquire(stage);
+    if (lease == null) continue;
+    try {
+      if (await _completed(item.key, target) != item.value) continue;
+      final children = await stage.list(followLinks: false).toList();
+      if (children.any(
+        (e) =>
+            e is Link ||
+            !const {
+                  'previous',
+                  'new',
+                  'ready',
+                  'install.log',
+                  'install.ps1',
+                  'install.sh',
+                  'healthy.json',
+                  _ownerFile,
+                  _lockFile,
+                }.contains(p.basename(e.path)) &&
+                !_packageName.hasMatch(p.basename(e.path)),
+      )) {
+        continue;
+      }
+      final empty = Directory(p.join(item.key, 'new'));
+      if (await empty.exists() && !await empty.list().isEmpty) continue;
+      final backup = Directory(p.join(item.key, 'previous'));
+      // A second desktop process can still have an old executable mapped.
+      if (Platform.isWindows) {
+        final system = Platform.environment['SystemRoot'];
+        if (system == null) continue;
+        final processes = await Process.run(p.join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          r'Get-Process | Where-Object { $_.ProcessName -eq "Teddy" } | ForEach-Object { $_.Id }',
+        ]).timeout(const Duration(seconds: 10));
+        final ids = const LineSplitter().convert(processes.stdout.toString());
+        if (processes.exitCode != 0 || ids.any((id) => id.trim() != '$pid')) continue;
+      } else {
+        final processes = await Process.run('/bin/ps', [
+          '-axww',
+          '-o',
+          Platform.isMacOS ? 'comm=' : 'command=',
+        ]).timeout(const Duration(seconds: 5));
+        if (processes.exitCode != 0 || processes.stdout.toString().contains(backup.path)) continue;
+      }
+      final log = File(p.join(item.key, 'install.log'));
+      if (await log.exists()) {
+        final logs = Directory(p.join((await getApplicationSupportDirectory()).path, 'logs'));
+        await logs.create(recursive: true);
+        final saved = await log.copy(p.join(logs.path, '${p.basename(item.key)}.log'));
+        if (await saved.length() != await log.length()) continue;
+      }
+      await backup.delete(recursive: true);
+      if (await empty.exists()) await empty.delete();
+      // Keep the manifest and packages for the normal 24-hour grace period.
+      for (final f in children.whereType<File>()) {
+        final name = p.basename(f.path);
+        if (name != _lockFile && name != _ownerFile && !_packageName.hasMatch(name)) await f.delete();
+      }
+    } finally {
+      await lease.close();
+    }
+  }
+}
+
+Future<void> cleanupTeddyUpdates({Directory? root, DateTime? now, String? executable, String? target}) async {
+  if (root == null) {
+    final location = await teddyUpdateLocation();
+    root = location?.parent;
+    target = location?.target;
+  }
   if (root == null || !await root.exists()) return;
   final cutoff = (now ?? DateTime.now()).subtract(teddyUpdateRetention);
   final running = await File(executable ?? Platform.resolvedExecutable).resolveSymbolicLinks();
   var removed = 0, failures = 0;
+  if (target != null && p.equals(root.path, p.dirname(target)) && p.isWithin(target, running)) {
+    try {
+      await _retirePrevious(root, target, running);
+    } catch (error) {
+      appLogger.w('Update rollback cleanup deferred: ${error.runtimeType}');
+    }
+  }
   await for (final entry in root.list(followLinks: false)) {
     if (entry is! Directory || !p.basename(entry.path).startsWith('.teddy-update-')) continue;
     TeddyUpdateStage? lease;

@@ -130,15 +130,19 @@ void main() {
   });
 
   group('SettingsService skip marker modes', () {
-    test('default to showing the button, independently per marker kind', () async {
+    test('fresh TV settings follow system appearance with both skips off', () async {
+      TvDetectionService.debugReset();
+      addTearDown(TvDetectionService.debugReset);
+      await TvDetectionService.getInstance(forceTv: true);
       final settings = await SettingsService.getInstance();
-
-      expect(settings.read(SettingsService.skipIntroMode), SkipMarkerMode.button);
-      expect(settings.read(SettingsService.skipCreditsMode), SkipMarkerMode.button);
-
-      await settings.write(SettingsService.skipIntroMode, SkipMarkerMode.off);
+      expect(settings.read(SettingsService.themeMode), ThemeMode.system);
       expect(settings.read(SettingsService.skipIntroMode), SkipMarkerMode.off);
-      expect(settings.read(SettingsService.skipCreditsMode), SkipMarkerMode.button);
+      expect(settings.read(SettingsService.skipCreditsMode), SkipMarkerMode.off);
+      await settings.write(SettingsService.skipIntroMode, SkipMarkerMode.button);
+      await settings.write(SettingsService.themeMode, ThemeMode.oled);
+      expect(settings.read(SettingsService.themeMode), ThemeMode.oled);
+      expect(settings.read(SettingsService.skipIntroMode), SkipMarkerMode.button);
+      expect(settings.read(SettingsService.skipCreditsMode), SkipMarkerMode.off);
     });
 
     test('migrate the legacy auto-skip booleans: on → auto, off → button (#2138)', () async {
@@ -227,7 +231,7 @@ void main() {
       expect(settings.read(SettingsService.skipIntroMode), SkipMarkerMode.off);
       expect(settings.prefs.containsKey('auto_skip_intro'), isFalse);
       expect(settings.prefs.containsKey('skip_credits_mode'), isFalse);
-      expect(settings.read(SettingsService.skipCreditsMode), SkipMarkerMode.button);
+      expect(settings.read(SettingsService.skipCreditsMode), SkipMarkerMode.off);
       expect(settings.prefs.containsKey('skip_credits_mode'), isFalse);
     });
   });

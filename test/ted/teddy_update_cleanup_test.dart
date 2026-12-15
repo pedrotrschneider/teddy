@@ -33,6 +33,45 @@ void main() {
     return owned;
   }
 
+  test('only older confirmed rollbacks for this installation retire, with active locks respected', () async {
+    root = Directory(await root.resolveSymbolicLinks());
+    final target = await Directory(p.join(root.path, 'Teddy.app')).create();
+    final running = await File(p.join(target.path, 'Teddy')).writeAsString('running');
+    Future<Directory> prepare(int days, String? name) async {
+      final owner = await stage(_packages[1]);
+      final dir = owner.directory;
+      await Directory(p.join(dir.path, 'previous', 'Contents', 'MacOS')).create(recursive: true);
+      await File(p.join(dir.path, 'previous', 'Contents', 'MacOS', 'Teddy')).writeAsString('old');
+      await File(p.join(dir.path, 'ready')).create();
+      if (name != null) {
+        final proof = await File(
+          p.join(dir.path, 'healthy.json'),
+        ).writeAsString(jsonEncode({'target': name, 'archive': _packages[1]}));
+        await proof.setLastModified(DateTime.now().subtract(Duration(days: days)));
+      }
+      await owner.close();
+      return dir;
+    }
+
+    final first = await prepare(4, target.path),
+        last = await prepare(2, target.path),
+        failed = await prepare(3, null),
+        unrelated = await prepare(3, 'other');
+    final held = await TeddyUpdateStage.acquire(first);
+    Future<void> clean() => cleanupTeddyUpdates(root: root, target: target.path, executable: running.path, now: now);
+    await clean();
+    expect(await first.exists(), true);
+    await held!.close();
+    await cleanupTeddyUpdates(root: root, target: target.path, executable: running.path);
+    expect(await Directory(p.join(first.path, 'previous')).exists(), false);
+    expect(await File(p.join(first.path, _packages[1])).exists(), true);
+    await clean();
+    expect(await first.exists(), false);
+    for (final dir in [last, failed, unrelated]) {
+      expect(await Directory(p.join(dir.path, 'previous')).exists(), true);
+    }
+  });
+
   test('all platform packages expire after 24h; rollback apps/logs, recent and foreign files survive', () async {
     for (final archive in _packages) {
       final owned = await stage(archive);
